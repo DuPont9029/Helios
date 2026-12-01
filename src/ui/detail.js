@@ -4,6 +4,8 @@ import { cardFace, regionBadge } from "./card.js";
 import { getCard, typeLine, statLine, setName } from "../data/db.js";
 import { relatedCards } from "../data/related.js";
 import { settings } from "../data/settings.js";
+import { toast } from "./modal.js";
+import { copyText } from "../net/clipboard.js";
 
 const RELATED_MAX = 18;
 
@@ -50,7 +52,9 @@ export function createDetailPanel(opts = {}) {
               extra.status && h("div.detail-status", extra.status),
               archetypes.length > 0 && h("div.detail-sets", archetypes.join(" · ")),
               h("div.detail-desc", c.desc),
-              h("div.detail-code", `#${c.code}${c.source === 1 ? " · unofficial" : c.source === 2 ? " · pre-release" : ""}`),
+              h("div.detail-code", `#${c.code}${c.source === 1 ? " · unofficial" : c.source === 2 ? " · pre-release" : ""}`,
+                // testo della carta da incollare altrove (es. in una carta personalizzata): selezionabile o tutto con un clic
+                h("button.detail-copy", { title: "Copy the name and text of this card", onclick: () => copyText(`${c.name}\n${c.desc}`).then((ok) => toast(ok ? "Card text copied" : "Could not copy", { kind: ok ? "info" : "error" })) }, icon("content_copy"), " Copy text")),
               opts.related && relatedSection(code, (x) => panel.show(x)),
             ])
           ),

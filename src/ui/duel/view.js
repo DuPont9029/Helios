@@ -403,6 +403,9 @@ export class DuelView {
       this.floatTrainer
     );
     document.body.append(this.floatBar);
+    // Altezza della barra: le finestre delle scelte partono sotto (in orizzontale su mobile la coprivano).
+    this.floatObs = new ResizeObserver(() => document.documentElement.style.setProperty("--float-h", this.floatBar.offsetHeight + "px"));
+    this.floatObs.observe(this.floatBar);
     // Finestra della carta (tenendo premuta una carta): sopra tutto, anche sopra le finestre delle scelte.
     this.peekEl = h("div.card-peek", this.peek.el);
     document.body.append(this.peekEl);
@@ -710,7 +713,17 @@ export class DuelView {
     const mw = menu.offsetWidth;
     const mh = menu.offsetHeight;
     menu.style.left = Math.max(8, Math.min(viewportSize().width - mw - 8, r.left + r.width / 2 - mw / 2)) + "px";
-    menu.style.top = (r.top - mh - 8 > 8 ? r.top - mh - 8 : r.bottom + 8) + "px";
+    // Finestra della carta aperta (su mobile in verticale sta in alto, a tutta larghezza): il menu non ci finisce
+    // sotto. Sopra la carta solo se resta libero, altrimenti sotto; se non c'è posto in nessuno dei due, il menu
+    // sta comunque sopra la finestra (z-index in duel.css).
+    const peek = this.peekEl?.classList.contains("show") && !this.peekEl.classList.contains("under-popup") ? rect(this.peekEl) : null;
+    const vh = viewportSize().height;
+    const overPeek = (top) => peek && top < peek.bottom + 4 && top + mh > peek.top - 4 && r.left + r.width / 2 + mw / 2 > peek.left && r.left + r.width / 2 - mw / 2 < peek.right;
+    const above = r.top - mh - 8;
+    const below = r.bottom + 8;
+    let top = above > 8 && !overPeek(above) ? above : below + mh <= vh - 8 && !overPeek(below) ? below : above > 8 ? above : below;
+    if (overPeek(top) && peek.bottom + 8 + mh <= vh - 8) top = Math.max(top, peek.bottom + 8);
+    menu.style.top = Math.max(8, Math.min(vh - mh - 8, top)) + "px";
     this.menu = menu;
     const off = (e) => {
       if (!menu.contains(e.target)) this.closeActionMenu();
@@ -1357,6 +1370,8 @@ export class DuelView {
     this.trainerObserver?.disconnect();
     this.popupObs?.disconnect();
     this.popupClassObs?.disconnect();
+    this.floatObs?.disconnect();
+    document.documentElement.style.removeProperty("--float-h");
     this.floatBar.remove();
     this.peekEl?.remove();
     clearTimeout(this.peekTimer);

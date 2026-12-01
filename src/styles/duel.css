@@ -653,3 +653,8 @@ body:has(.modal-backdrop:not(.closing):not(.minimized)) .duel-float { display: f
 .card-peek.show.under-popup { opacity: 0; pointer-events: none; }
 /* carta guardata da una finestra (es. l'elenco del Cimitero): la finestra si sposta a destra della carta */
 body.peek-beside .modal-backdrop:not(.minimized) { padding-left: calc(clamp(240px, 21vw, 320px) + 28px); transition: padding 0.12s; }
+
+/* Finestre delle scelte durante il duello: partono sotto la barra con timer e Chain (--float-h, misurata in view.js),
+   che prima ne copriva il titolo (soprattutto su mobile in orizzontale). */
+html body:has(.duel-float) .modal-backdrop { padding-top: calc(var(--float-h, 0px) + 14px); }
+body:has(.duel-float) .modal-backdrop > .modal { max-height: calc(var(--vh) * 100 - var(--float-h, 0px) - 34px); }

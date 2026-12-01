@@ -16,13 +16,12 @@ Tre sezioni:
 
 ### Carte e dati
 - [ ] * **Importare collezioni**: importare la collezione da altri simulatori.
-
+- [ ] * **ai custom card editor**: per come è implementato il custom card editor gli si da un prompt e fa tutta la carta e il codice in base a quello. io voglio che fa il codice in base alla carta per come è stata customizzata e in base al testo. quindi data la carta deve outputtare lo script lua che la fa funzionare in game
 ### Contenuti per iniziare
 - [ ] * **Combo delle decklist base**: combo per le decklist base.
 
 ### Interfaccia
-- [ ]  **Overhaul del menu**: rifare il menu principale. 
-
+- [ ] * **Overhaul del menu**: rifare il menu principale. 
 ---
 
 ## 2. Implementate, da testare
@@ -30,6 +29,7 @@ Tre sezioni:
 ### Interfaccia
 - [ ] **Profilo nella home**: in alto a destra nella home username (con il segno di verificato se registrato on-chain) e tag OG, sotto titolo, rating ELO e amici online (cliccando si apre la scheda Friends). Accanto la foto profilo con un anello nel colore del titolo, pieno quanto manca al titolo successivo (i punti mancanti al passaggio del mouse); cliccando sulla foto si apre la propria player card. Il bottone Friends separato non c'è più.
 - [ ] **Mazzi della card dalle deck box**: in Settings → Player card i mazzi della card si scelgono dalla schermata delle deck box (come Deck), con i mazzi salvati e quelli giocati online: un clic sulla scatola la sceglie o la toglie (massimo 3, numerate nell'ordine di scelta), l'occhio apre la lista in sola lettura.
+- [ ] **copiare liste di amici**: aggiungere un bottone quando si visualizza una delle tre decklist mostrate sulla scheda del profilo di un giocatore che permette di copiarle nella propria collezione Fatto: "Copy to my decks" nel deck viewer aperto dalla scheda di un giocatore.
 
 ### Duello
 - [ ] **Foto profilo nei duelli online**: nei duelli tra giocatori ognuno vede la foto dell'altro accanto al nome (e la propria). La foto viaggia nel messaggio iniziale della partita P2P, quindi si vede anche se la scheda dell'avversario non è pubblicata o i relay non rispondono; prima arrivava solo dai relay.
@@ -78,6 +78,11 @@ Tre sezioni:
 - [ ]  **Editor di carte custom**: editor in gioco con editor di script integrato; le carte devono essere usabili online e visibili all'avversario.
 - [ ]  **Popolarità da YGOPRODeck**: integrare il database di www.ygoprodeck.com per filtrare per popolarità, utile in più parti del client.
 - [ ]  **Related cards**: carte collegate come in Master Duel.
+- [ ] **share deck**: possibilità di sharare una decklist a un amico (e se è offline gli appare un popup quando si riconnette) o tramite un link Fatto: Deck builder → Export → "Share (friend or link)…": link `#d/…` da copiare (si apre nel deck viewer con "Save to my decks") e amici a cui mandarlo; se l'amico è offline la finestra gli compare alla riconnessione (entro 2 giorni, finestra dei relay).
+- [ ] **deck banlist**: quando cambio la banlist in un deck e chiudo il deck se ne apro un altro rimane sulla banlist che avevo cambiato. fai che si ricorda le banlist con cui ho lavorato on a deck basis Fatto: ogni mazzo ricorda la sua banlist; un mazzo senza banlist scelta parte da quella predefinita.
+- [ ] **browsing di carte nel custom card editor**: permettere accesso al database di carte nel card editor per vedere i dati di carte e permettere di copiare snippets di testo dalle suddette,  voglio anche poter duplicare una carta nel database Fatto: bottone "Database" nell'editor delle carte custom (deck builder con la ricerca, dati e testo nel pannello a sinistra con "Copy text"); le carte messe nella parte vengono duplicate come carte custom (dati, testo, script e artwork se scaricabile).
+- [ ] **archetype custom nel card editor**: permettere di creare archetype. di default la carta non è aggiunta a nessun archetype.  La UI dà la scelta tra: creare un nuovo archetype o utilizzarne uno esistente se si sceglie la seconda opzione apre il dropdown gia nell'app ![alt text](image.png) Fatto: Archetype con None (predefinito) / Existing (il menu degli archetipi, anche quelli custom) / New (nome → setcode libero, mostrato per gli script); l'archetipo viaggia con la carta.
+- [ ] **note in custom card editor**: mettere un paragrafo (in markdown github) dove posso aggiungere note (che non appaiono in alcun modo sulla carta) per ricordarmi dettagli di creazione o implementazione Fatto: campo Notes con Write/Preview (Markdown stile GitHub); non va sulla carta né all'avversario.
 
 ### Online e formati
 - [ ]  **Banlist custom**: supporto alle banlist personalizzate (da aggiungere insieme al drafting).

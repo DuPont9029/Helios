@@ -31,6 +31,7 @@ const DEFAULTS = {
   roomModeChosen: false, // l'utente ha scelto lui dove creare le stanze (Settings)
   lastDeck: null,
   lastBanlist: null,
+  deckBanlists: {}, // deck builder: banlist scelta per ogni mazzo ({ id del mazzo: nome della banlist })
   lastTimer: "omega",
   editorHistory: [], // deck builder: ultime carte aggiunte, tolte o spostate (scheda History)
   ranked: false, // duelli online classificati (ELO): conta solo se lo attivano entrambi (vedi src/net/elo.js)

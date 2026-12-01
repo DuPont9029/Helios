@@ -7,6 +7,7 @@ import { h, clear, icon } from "./dom.js";
 import { openModal, toast } from "./modal.js";
 import { cardFace } from "./card.js";
 import { openDeckViewer } from "./editor.js";
+import { loadDecks, saveDecks, emptyDeck } from "../deck/deck.js";
 import { identity, npubOf, shortKey, pubkeyFrom } from "../net/identity.js";
 import { copyText } from "../net/clipboard.js";
 import { fetchProfile, cachedProfile, findProfileByCode, profileCode } from "../net/public-profile.js";
@@ -131,7 +132,16 @@ function cardView(pk, { name = "", page = false, onOpenOther } = {}) {
 
   const deckTile = (d) => {
     const cover = d.cover && [...d.main, ...d.extra, ...d.side].includes(d.cover) ? d.cover : d.main[0] ?? d.extra[0];
-    return h("button.pc-deck", { title: `Open ${d.name}`, onclick: () => openDeckViewer({ main: d.main, extra: d.extra, side: d.side, title: d.name, subtitle: `${shownName()} · played ${d.games} time${d.games === 1 ? "" : "s"} online` }) },
+    // Copia nella propria collezione: un mazzo nuovo (nome con chi lo gioca), da aprire e modificare nel deck builder.
+    const copy = () => {
+      const own = loadDecks();
+      const base = me ? `${d.name} (copy)` : `${d.name} (${shownName()})`;
+      let name = base;
+      for (let i = 2; own.some((x) => x.name === name); i++) name = `${base} ${i}`;
+      saveDecks([...own, { ...emptyDeck(name), main: [...d.main], extra: [...d.extra], side: [...(d.side ?? [])], ...(cover ? { cover } : {}) }]);
+      toast(`"${name}" added to your decks`, { kind: "ok" });
+    };
+    return h("button.pc-deck", { title: `Open ${d.name}`, onclick: () => openDeckViewer({ main: d.main, extra: d.extra, side: d.side, title: d.name, subtitle: `${shownName()} · played ${d.games} time${d.games === 1 ? "" : "s"} online`, actions: [{ label: "Copy to my decks", icon: "content_copy", title: "Save a copy of this decklist among your decks", onClick: copy }] }) },
       h("div.pc-deck-cover", cardFace(cover)),
       h("b.pc-deck-name", d.name),
       h("span.pc-deck-meta", `${d.main.length} + ${d.extra.length} · ${d.games} game${d.games === 1 ? "" : "s"}`));

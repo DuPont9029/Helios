@@ -392,6 +392,12 @@ async function boot() {
       return true;
     };
     window.addEventListener("hashchange", openCardLink);
+    // mazzi condivisi: dagli amici (finestra all'arrivo, anche dopo essere stati offline) e dai link #d/…
+    import("./ui/deck-share.js").then((ds) => {
+      ds.initDeckShare();
+      ds.openDeckLink();
+      window.addEventListener("hashchange", () => ds.openDeckLink());
+    });
     // username on-chain (net/names.js): valido o da scegliere; richieste degli amici di pagarlo
     import("./net/names.js").then(async (n) => {
       if (!n.namesActive()) return;

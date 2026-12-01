@@ -739,3 +739,31 @@ html:has(.home) body::before, html:has(.boot) body::before {
 .related-card .card { width: 100%; }
 .related-card:hover { filter: brightness(1.2); outline: 1px solid var(--accent); }
 .related-more { text-align: center; }
+
+/* Editor delle carte personalizzate: archetipo nuovo e note in Markdown (ui/custom-cards.js, ui/markdown.js) */
+.cc-arch-new { display: flex; gap: 6px; }
+.cc-arch-new .input { flex: 1; min-width: 0; }
+.cc-notes { font: 12.5px/1.45 var(--mono); resize: vertical; }
+.cc-notes[hidden], .cc-notes-view[hidden] { display: none; }
+.cc-notes-view { padding: 8px 10px; border: 1px solid var(--line); background: rgba(0, 0, 0, 0.25); max-height: 320px; overflow: auto; }
+.md { font-size: 13px; line-height: 1.5; user-select: text; }
+.md > :first-child { margin-top: 0; }
+.md > :last-child { margin-bottom: 0; }
+.md h1, .md h2, .md h3, .md h4, .md h5, .md h6 { margin: 10px 0 4px; font-family: var(--display); }
+.md h1 { font-size: 19px; } .md h2 { font-size: 17px; } .md h3 { font-size: 15px; } .md h4, .md h5, .md h6 { font-size: 13px; }
+.md p, .md ul, .md ol, .md pre, .md blockquote, .md table { margin: 6px 0; }
+.md ul, .md ol { padding-left: 20px; }
+.md li.md-task { list-style: none; margin-left: -18px; }
+.md code { font: 12px var(--mono); background: rgba(255, 255, 255, 0.08); padding: 1px 4px; }
+.md pre { background: rgba(0, 0, 0, 0.4); border: 1px solid var(--line); padding: 8px; overflow: auto; }
+.md pre code { background: none; padding: 0; }
+.md blockquote { border-left: 3px solid var(--line-strong); padding-left: 10px; color: var(--muted); }
+.md table { border-collapse: collapse; }
+.md th, .md td { border: 1px solid var(--line); padding: 3px 8px; }
+.md hr { border: 0; border-top: 1px solid var(--line); }
+.md a { color: var(--accent); }
+.detail-code { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.detail-copy { margin-left: auto; display: inline-flex; align-items: center; gap: 3px; padding: 2px 6px; border: 1px solid var(--line); background: none; color: var(--muted); font: 600 10px var(--mono); text-transform: uppercase; cursor: pointer; }
+.detail-copy:hover { color: var(--accent); border-color: var(--accent); }
+.detail-copy .icon { font-size: 13px; }
+.detail-name, .detail-desc { user-select: text; -webkit-user-select: text; }
