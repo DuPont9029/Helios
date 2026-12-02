@@ -93,11 +93,31 @@ export class Radio extends EventTarget {
     device.events.onDeviceStatus.subscribe((s) => {
       if (s === Status.DeviceDisconnected && !this.closed) this.close("The radio disconnected");
     });
+    // Configurazione: la radio manda le sue impostazioni e l'elenco dei nodi (con una mesh grande anche un minuto).
+    // Se tace (es. si è riavviata all'apertura della porta e la richiesta è andata persa) la si richiede.
+    const started = Date.now();
+    let rx = 0;
+    let lastRx = 0;
+    device.events.onFromRadio.subscribe(() => {
+      rx++;
+      lastRx = Date.now();
+    });
     this.ready = new Promise((resolve, reject) => {
-      const t = setTimeout(() => reject(new Error("The radio did not answer: is it a Meshtastic device with recent firmware?")), 45000);
+      const check = setInterval(() => {
+        const now = Date.now();
+        if (!rx && now - started > 30000) {
+          clearInterval(check);
+          reject(new Error("The radio does not answer on this port. Check that the serial console is enabled in the radio (Meshtastic app → Settings → Security → Serial console) and that no other app is connected to it (Meshtastic app, web client, serial monitor), then retry."));
+        } else if (rx && now - started > 4 * 60000) {
+          clearInterval(check);
+          reject(new Error(`The radio sent ${rx} messages but did not finish its configuration: restart it and retry.`));
+        } else if (now - Math.max(lastRx, started) > 8000) {
+          device.configure().catch(() => {});
+        }
+      }, 8000);
       device.events.onDeviceStatus.subscribe((s) => {
         if (s === Status.DeviceConfigured) {
-          clearTimeout(t);
+          clearInterval(check);
           resolve(this);
         }
       });
