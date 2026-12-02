@@ -55,4 +55,4 @@ html = html.replace(/<meta charset="utf-8" \/>/i, (m) => `${m}\n<meta http-equiv
 mkdirSync(join(root, "standalone"), { recursive: true });
 writeFileSync(join(root, "standalone/Helios.html"), html);
 rmSync(out, { recursive: true, force: true });
-console.log(`standalone/Helios.html: ${(html.length / 1048576).toFixed(1)} MB (${names.length} data files)`);
+console.log(`standalone/Helios.html: ${(html.length / 1048576).toFixed(1)} MB (${readdirSync(join(data, "script")).length} card scripts)`);
