@@ -38,7 +38,7 @@ const ROOM_CODE = /^(?:[A-HJ-NP-Z2-9]{6}|[A-HJ-NP-Z2-9]{8})$/;
 
 // ---------------------------------------------------------------- componenti comuni
 
-function deckSelect(decks, selectedId) {
+export function deckSelect(decks, selectedId) {
   const sel = h("select.select", decks.map((d) => h("option", { value: d.id }, `${d.name} (${d.main.length}/${d.extra.length})`)));
   if (selectedId && decks.some((d) => d.id === selectedId)) sel.value = selectedId;
   return sel;
@@ -60,7 +60,7 @@ const BUILTIN_PRESETS = [
 ];
 const userPresets = () => (Array.isArray(settings.gamePresets) ? settings.gamePresets.filter((p) => p?.name && p.values) : []);
 
-function optionsForm({ host = true } = {}) {
+export function optionsForm({ host = true } = {}) {
   const mode = h("select.select", Object.entries(DUEL_MODES).map(([k, m]) => h("option", { value: k }, m.label)));
   // Con "Custom banlists…" per crearne e modificarne (ui/banlists.js).
   const banlist = banlistSelect("select");
@@ -196,7 +196,7 @@ function optionsForm({ host = true } = {}) {
   };
 }
 
-function checkDeck(deck, options) {
+export function checkDeck(deck, options) {
   const errors = validateDeck(deck, options.banlist ? banlistByName(options.banlist) : null, { allowUnofficial: options.allowUnofficial, pointCap: options.pointCap, noLimits: options.noLimits });
   if (errors.length) {
     alertModal("Invalid Deck", errors.slice(0, 10).join("\n"));
@@ -479,7 +479,7 @@ function coinToss(state) {
  * Accordo sul duello (seed commit-reveal, lancio della moneta) e avvio della sessione sul collegamento già aperto.
  * Usata sia per il primo duello sia per le rivincite (stesso mux, partita successiva).
  */
-async function playMatch(app, match, old = null) {
+export async function playMatch(app, match, old = null) {
   const toss = {};
   // Rivincita: chi ha perso inizia per primo, senza lancio della moneta (pareggio: si lancia la moneta).
   const prev = old && (old.winner === 0 || old.winner === 1) ? old.winner : null;
@@ -530,7 +530,8 @@ async function playMatch(app, match, old = null) {
       moai: moaiConfig(),
       avatar: settings.avatar || null,
       options: match.options,
-      ranked: !!settings.ranked,
+      // offline (hotspot, Meshtastic) niente classifica: i risultati vanno sui relay Nostr
+      ranked: !match.offline && !!settings.ranked,
       chooseFirst: coinToss(toss),
       iFirst,
       // Mentre l'avversario fa il side deck il suo "hello" può tardare.
@@ -552,7 +553,7 @@ async function playMatch(app, match, old = null) {
   if (result.opponent) rememberOpponent(result.opponent.pk, result.opponent.name);
   // il mazzo va nella scheda del giocatore (una volta per partita, non nei tornei Limited)
   if (!old && !match.limited) recordPlayedDeck(match.savedDeck).catch(() => {});
-  if (settings.ranked) toast(result.ranked ? "Ranked Duel: the result counts for the ELO ranking" : "This Duel is not ranked (your opponent did not enable Ranked)", { kind: result.ranked ? "ok" : "info", ms: 4000 });
+  if (settings.ranked && !match.offline) toast(result.ranked ? "Ranked Duel: the result counts for the ELO ranking" : "This Duel is not ranked (your opponent did not enable Ranked)", { kind: result.ranked ? "ok" : "info", ms: 4000 });
   if (!result.sameData) {
     toast("Warning: you and your opponent have different database/script versions. Desyncs may occur.", { kind: "error", ms: 9000 });
   }

@@ -26,11 +26,16 @@
     "ws": "^8.18.0"
   },
   "dependencies": {
+    "@meshtastic/core": "2.6.7",
+    "@meshtastic/transport-web-bluetooth": "0.1.5",
+    "@meshtastic/transport-web-serial": "0.2.5",
     "@noble/secp256k1": "3.2.0",
     "@scure/bip39": "^2.0.1",
     "ethers": "6.13.4",
+    "jsqr": "1.4.0",
     "monaco-editor": "0.52.2",
     "nostr-tools": "2.25.2",
+    "qrcode-generator": "2.0.4",
     "three": "0.170.0",
     "trystero": "0.25.4",
     "wasmoon": "1.16.0"

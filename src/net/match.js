@@ -83,6 +83,8 @@ export class LinkMux {
   next(t, timeoutMs = 120000) {
     const q = this.queue.get(t);
     if (q?.length) return Promise.resolve(q.shift());
+    // Collegamenti lenti (Meshtastic, net/mesh-link.js): attese più lunghe, il "hello" può metterci ore.
+    timeoutMs = Math.min(timeoutMs * (this.link.slow ?? 1), 2 ** 31 - 1);
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error(`Timed out waiting for "${t}"`)), timeoutMs);
       const onClose = (e) => {

@@ -25,6 +25,8 @@ import { eloRelays } from "../net/elo.js";
 import { uploadHistory, rememberUpload, forgetUpload } from "../data/uploads.js";
 import { fieldList, fieldsBase, fieldFiles, isZip, storedSize, forgetZips, useZipFile, BUILD_FIELDS_URL, BUILTIN_FIELDS } from "../data/fields3d.js";
 import { COACHING } from "../data/features.js";
+import { offlineSupported, offlineStatus, saveOffline, removeOffline } from "../data/offline-store.js";
+import { STANDALONE } from "../data/bundle.js";
 
 /** Copia un testo segreto: prima si conferma. */
 async function copySecret(title, message, text) {
@@ -998,6 +1000,7 @@ export function showSettings(app) {
           h("div.row", h("button.btn.primary", { onclick: () => testIce(iceOut).catch((e) => (iceOut.textContent = e.message)) }, "Test STUN/TURN")),
           iceOut
         ),
+        offlineSection(),
         profileSection(field, area),
         h("section.card-box", h("h3", "AI (custom cards)"), h("p.muted.small", "With an AI key, the custom card editor can generate cards from a description: data, text and Lua script."), ...aiKeyFields(field)),
         h(
@@ -1011,6 +1014,60 @@ export function showSettings(app) {
     )
   );
   masonry(root.querySelector(".settings-grid"));
+}
+
+/**
+ * Offline Duel: "Duel" nella home chiede Online o Offline (hotspot, Meshtastic); sul sito Helios si salva sul
+ * dispositivo per aprirlo e giocare senza internet (data/offline-store.js).
+ */
+function offlineSection() {
+  const info = h("p.muted.small");
+  const bar = h("progress.offline-bar", { max: 1, value: 0, hidden: true });
+  const actions = h("div.row");
+  let busy = false;
+  const draw = async () => {
+    if (STANDALONE) {
+      info.textContent = "This single-file Helios already works without internet: card data and scripts are inside it.";
+      return;
+    }
+    if (!offlineSupported()) {
+      info.textContent = "Saving Helios for offline use works on the published website.";
+      return;
+    }
+    const { saved, latest } = await offlineStatus();
+    if (busy) return;
+    info.textContent = !saved
+      ? "To open Helios and duel without internet, save it on this device first (about 20 MB to download)."
+      : latest && latest !== saved
+        ? "Saved on this device, but a newer version is online: save again to update it."
+        : "Saved on this device: Helios opens and duels work without internet. Card images appear only if they were already shown once.";
+    actions.replaceChildren(
+      h("button.btn.primary", { onclick: save }, icon("download"), saved ? " Save again" : " Save on this device"),
+      saved ? h("button.btn.ghost", { onclick: async () => { await removeOffline(); toast("Offline copy removed"); draw(); } }, "Remove") : null);
+  };
+  const save = async () => {
+    if (busy) return;
+    busy = true;
+    bar.hidden = false;
+    actions.querySelectorAll("button").forEach((b) => (b.disabled = true));
+    try {
+      await saveOffline((text, f) => {
+        info.textContent = text;
+        bar.value = f;
+      });
+      toast("Helios is saved on this device: it works without internet", { kind: "ok" });
+    } catch (e) {
+      toast(`Could not save: ${e.message}`, { kind: "error", ms: 6000 });
+    }
+    busy = false;
+    bar.hidden = true;
+    draw();
+  };
+  draw();
+  return h("section.card-box",
+    h("h3", "Offline Duel"),
+    h("label.check", h("input", { type: "checkbox", checked: !!settings.offlineDuel, onchange: (e) => (settings.offlineDuel = e.target.checked) }), "Offline Duel: \"Duel\" lets you choose between Online and Offline (phone hotspot or Meshtastic radio)"),
+    info, bar, actions);
 }
 
 /**

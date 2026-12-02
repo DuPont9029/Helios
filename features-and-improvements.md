@@ -86,6 +86,9 @@ Tre sezioni:
 
 ### Online e formati
 - [ ]  **Banlist custom**: supporto alle banlist personalizzate (da aggiungere insieme al drafting).
+- [ ] **Duel e Offline Duel**: nella home "Online Duel" diventa "Duel". Con Settings → Offline Duel spento si apre come prima il menu dei duelli online; acceso, "Duel" fa scegliere tra Online Duel e Offline Duel (Hotspot o Meshtastic). Dalla stessa scheda di Settings sul sito si salva Helios sul dispositivo (app e dati delle carte, circa 20 MB) per aprirlo e giocare senza internet; Helios in un file funziona già offline. Fatto: menu nella home, impostazione, service worker che usa i file salvati quando manca la rete (`public/sw.js`, `src/data/offline-store.js`, `data/offline.pack` generato al build).
+- [ ] **Duelli offline con l'hotspot**: due dispositivi sullo stesso hotspot del telefono (anche con i dati spenti) o sulla stessa Wi-Fi, senza internet. Il collegamento è WebRTC diretto in rete locale; il codice invito e la risposta si scambiano inquadrando i QR con la fotocamera (oppure come testo). Niente classifica. Fatto: `src/ui/offline.js`, `src/ui/qr.js`.
+- [ ] **Duelli offline con Meshtastic**: ognuno collega la propria radio LoRa Meshtastic (Bluetooth o USB, Chrome/Edge, non iPhone) e il duello viaggia sulla mesh, anche a chilometri. Chi ospita apre un tavolo annunciato sulla mesh, l'altro lo trova e ci entra. Viaggiano anche foto del profilo e carte personalizzate (l'inizio può metterci molto, con l'avanzamento a schermo); duello senza timer e senza classifica. Fatto: `src/net/mesh-link.js` (protocollo con conferme e reinvii), `src/ui/offline.js`.
 
 ### Account management
 - [ ] **Creare account crypto**: ogni utente ha un account generato con un trng di 24 words le prime 12 andranno poi a costituire 

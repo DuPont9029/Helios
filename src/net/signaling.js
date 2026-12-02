@@ -150,20 +150,22 @@ export function connectViaServer({ room = null, onStatus = () => {} }) {
 
 // ------------------------------------------------------------- codice invito
 
+// offline: duello sulla stessa rete locale (hotspot) senza internet: niente STUN/TURN, solo gli indirizzi locali.
+
 /** Host: genera il codice invito da mandare all'altro giocatore. */
-export async function createInvite() {
-  const ice = await resolveIceServers();
-  const link = new PeerLink(ice, { initiator: true, trickle: false, forceRelay: settings.forceRelay });
+export async function createInvite({ offline = false } = {}) {
+  const ice = offline ? [] : await resolveIceServers();
+  const link = new PeerLink(ice, { initiator: true, trickle: false, forceRelay: !offline && settings.forceRelay });
   const offer = await link.createOffer();
   return { link, code: await packSignal({ v: 1, sdp: offer, ice }) };
 }
 
 /** Ospite: incolla l'invito, ottiene il codice risposta da rimandare all'host. */
-export async function acceptInvite(code) {
+export async function acceptInvite(code, { offline = false } = {}) {
   const { sdp, ice } = await unpackSignal(code);
   // Usa anche i server TURN dell'host (le credenziali temporanee valgono per entrambi).
-  const servers = dedupeIce([...(await resolveIceServers()), ...(ice ?? []).filter((x) => x.username)]);
-  const link = new PeerLink(servers, { initiator: false, trickle: false, forceRelay: settings.forceRelay });
+  const servers = offline ? [] : dedupeIce([...(await resolveIceServers()), ...(ice ?? []).filter((x) => x.username)]);
+  const link = new PeerLink(servers, { initiator: false, trickle: false, forceRelay: !offline && settings.forceRelay });
   const answer = await link.handleSignal({ sdp });
   return { link, code: await packSignal({ v: 1, sdp: answer }) };
 }

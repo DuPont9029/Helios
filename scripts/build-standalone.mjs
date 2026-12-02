@@ -6,7 +6,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
-import { gzipSync } from "node:zlib";
+import { dataArchive } from "./data-archive.mjs";
 
 const root = new URL("..", import.meta.url).pathname;
 const out = join(root, "dist-standalone");
@@ -16,23 +16,8 @@ if (!existsSync(join(data, "cards.json"))) throw new Error("public/data is missi
 rmSync(out, { recursive: true, force: true });
 execFileSync("npx", ["vite", "build", "--mode", "standalone"], { cwd: root, stdio: "inherit" });
 
-// Archivio dei dati (formato in src/data/bundle.js): [uint32 LE lunghezza indice][indice JSON][file].
-const names = ["cards.json", "strings.json", "banlists.json", "starter-decks.json", "manifest.json", "popularity.json", "lua-api.json"]
-  .filter((n) => existsSync(join(data, n)))
-  .concat(readdirSync(join(data, "script")).filter((n) => n.endsWith(".lua")).sort().map((n) => `script/${n}`));
-const files = {};
-const chunks = [];
-let at = 0;
-for (const name of names) {
-  const buf = readFileSync(join(data, name));
-  files[name] = [at, buf.length];
-  chunks.push(buf);
-  at += buf.length;
-}
-const index = Buffer.from(JSON.stringify(files));
-const size = Buffer.alloc(4);
-size.writeUInt32LE(index.length);
-const archive = gzipSync(Buffer.concat([size, index, ...chunks]), { level: 9 }).toString("base64");
+// Archivio dei dati (formato in src/data/bundle.js), in base64 dentro la pagina.
+const archive = dataArchive(data).toString("base64");
 
 // Il CSS e il JS del build dentro la pagina; via i riferimenti ai file della PWA (manifest, icone).
 let html = readFileSync(join(out, "index.html"), "utf8");
