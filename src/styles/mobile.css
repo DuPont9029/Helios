@@ -169,6 +169,10 @@ html.mobile .bm { opacity: 1; width: 22px; height: 22px; }
 /* la ricerca scorre tutta insieme (filtri e risultati): i risultati non restano in una striscia sotto i filtri */
 html.mobile .editor-body > .search-panel { overflow: auto; }
 html.mobile .search-panel .results { flex: none; overflow: visible; }
+/* con i risultati che non si restringono, i filtri (overflow auto, min-height 0) venivano schiacciati ad altezza zero:
+   su mobile hanno la loro altezza intera e scorrono insieme al pannello */
+html.mobile .search-panel > * { flex-shrink: 0; }
+html.mobile .search-filters { max-height: none; overflow: visible; }
 html.mobile .editor-toolbar .btn { font-size: 12px; min-height: 34px; }
 html.mobile .editor-toolbar .btn:not(.round) { padding-top: 6px; padding-bottom: 6px; }
 html.mobile .editor-toolbar .btn.round { width: 34px; height: 34px; font-size: 18px; }
@@ -297,3 +301,8 @@ html.mobile .cc-list { max-height: 30vh; }
 html.mobile .cc-stage { height: auto; width: min(100%, 320px); }
 html.mobile .se-editor { height: 55vh; flex: none; }
 html.mobile .page-tools { flex-wrap: wrap; justify-content: flex-end; }
+
+/* Menu delle azioni (Activate...) sopra la finestra della carta: se non c'è posto per metterlo altrove, resta usabile */
+html.mobile .action-menu { z-index: 310; }
+/* nel duello il testo della carta non si seleziona (il tocco lungo serve a guardarla) */
+html.mobile .card-peek .detail-name, html.mobile .card-peek .detail-desc { -webkit-user-select: none; user-select: none; }

@@ -26,8 +26,10 @@ const MAX_SCRIPT = 32_000;
 const MAX_ART = 2_500_000; // caratteri del data URL
 const MAX_PEND = 1000;
 const MAX_DESC = 3000;
+const MAX_NOTES = 10000;
 
 const local = new Map(); // carte salvate qui (codice → carta)
+const customSetnames = new Map(); // archetipi personalizzati aggiunti a db.strings.setname (setcode → nome)
 const remote = new Map(); // carte ricevute in questa sessione (avversario, replay importati)
 
 // ---------------------------------------------------------------- IndexedDB
@@ -88,6 +90,11 @@ export function cleanCard(c) {
     look: c.look === "token" ? "token" : "",
     setcodes: Array.isArray(c.setcodes) ? c.setcodes.filter((x) => int(x, 1, 0xffff, 0)).slice(0, 4) : [],
     strings: Array.isArray(c.strings) ? c.strings.slice(0, 16).map((s) => str(s, 200)) : [],
+    // archetipo creato con la carta: { code, name } (setcode fuori da quelli ufficiali, vedi customSetcode); il nome
+    // entra tra gli archetipi del client (filtri, testo del tipo) anche per chi riceve la carta
+    customSet: c.customSet && int(c.customSet.code, 1, 0xffff, 0) && str(c.customSet.name, 40).trim() ? { code: c.customSet.code, name: str(c.customSet.name, 40).trim() } : null,
+    // note di chi l'ha creata (Markdown): non si vedono sulla carta e non vanno all'avversario (customCardsIn)
+    notes: str(c.notes, MAX_NOTES),
     script: str(c.script, MAX_SCRIPT),
     // lo script segue il tipo della carta (procedure di evocazione) finché non lo si modifica a mano
     scriptAuto: c.scriptAuto === true,
@@ -107,6 +114,10 @@ export function cardRow(c) {
 
 /** La carta entra nel database del client (o lo aggiorna) con la sua immagine. */
 async function register(c) {
+  if (c.customSet && !db.strings.setname[c.customSet.code]) {
+    db.strings.setname[c.customSet.code] = c.customSet.name;
+    customSetnames.set(c.customSet.code, c.customSet.name);
+  }
   const card = parseCard(cardRow(c));
   card.search = (card.name + "\n" + card.desc).toLowerCase();
   card.custom = true;
@@ -156,6 +167,27 @@ export async function loadCustomCards() {
 export const customCards = () => [...local.values()].sort((a, b) => b.updated - a.updated);
 
 export const getCustomCard = (code) => remote.get(code) ?? local.get(code) ?? null;
+
+/** Archetipi personalizzati conosciuti (delle proprie carte e di quelle ricevute): [{ code, name }]. */
+export const customArchetypes = () => [...customSetnames].map(([code, name]) => ({ code, name }));
+export const isCustomSetcode = (code) => customSetnames.has(code);
+
+/**
+ * Setcode per un archetipo personalizzato nuovo: dallo stesso nome lo stesso codice (su ogni client), scelto tra i
+ * codici base (12 bit) che nessun archetipo usa. Un nome già usato da un archetipo personalizzato riprende il suo.
+ */
+export function customSetcode(name) {
+  const key = String(name).trim().toLowerCase();
+  for (const [code, n] of customSetnames) if (n.toLowerCase() === key) return code;
+  const used = new Set(Object.keys(db.strings.setname ?? {}).map((k) => +k & 0xfff));
+  let hsh = 0x811c9dc5;
+  for (const ch of key) hsh = Math.imul(hsh ^ ch.codePointAt(0), 0x01000193) >>> 0;
+  for (let i = 0; i < 0xfff; i++) {
+    const code = 0x100 + ((hsh + i) % 0xe00); // 0x100–0xeff: lontano dai primi codici e dal limite
+    if (!used.has(code)) return code;
+  }
+  return null;
+}
 
 /** Codice nuovo, libero. */
 export function newCustomCode() {
@@ -237,7 +269,7 @@ export function customCardsIn(codes, { art = true } = {}) {
     seen.add(code);
     const c = getCustomCard(code);
     if (!c) continue;
-    out.push(art ? c : { ...c, art: null });
+    out.push({ ...c, notes: "", ...(art ? {} : { art: null }) });
     // carte personalizzate nominate nello script (es. il Token creato con Duel.CreateToken): fuori dal Deck, ma
     // anche l'avversario (e il replay) ne ha bisogno
     for (const m of (c.script ?? "").matchAll(/\b2\d{9}\b/g)) queue.push(+m[0]);

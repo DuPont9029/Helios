@@ -402,7 +402,7 @@ export function openCardChooser({ main = [], extra = [], side = [], title, subti
  * sola lettura. marks: Map codice -> { kind: "used" | "short", count } (count copie evidenziate, le prime);
  * legend: testo del pannello a destra.
  */
-export function openDeckViewer({ main = [], extra = [], side = [], title, subtitle = "", marks = null, legend = "" }) {
+export function openDeckViewer({ main = [], extra = [], side = [], title, subtitle = "", marks = null, legend = "", actions = [] }) {
   return new Promise((resolve) => {
     const layer = h("div.side-editor-layer");
     document.body.append(layer);
@@ -412,7 +412,7 @@ export function openDeckViewer({ main = [], extra = [], side = [], title, subtit
       layer.remove();
       resolve();
     };
-    showEditor(host, { embed: { deck: { id: "view", name: title, main, extra, side }, title, onDone: finish, view: { subtitle, marks, legend } } });
+    showEditor(host, { embed: { deck: { id: "view", name: title, main, extra, side }, title, onDone: finish, view: { subtitle, marks, legend, actions } } });
   });
 }
 
@@ -623,8 +623,18 @@ export function showEditor(app, { side = null, embed = null } = {}) {
     undoStack = [];
     redoStack = [];
     if (!single) settings.lastDeck = deck.id;
+    // Banlist ricordata per ogni mazzo: quella scelta l'ultima volta in questo mazzo, altrimenti la predefinita
+    // (non quella cambiata in un altro mazzo).
+    let newList = false;
+    if (!single && !side && !pool && !collect) {
+      const next = banlistByName(settings.deckBanlists?.[deck.id]) ?? banlistByName(db.banlists[0]?.name);
+      newList = next !== banlist;
+      banlist = next;
+      banSel.value = banlist?.name ?? "";
+    }
     refreshDeckSel();
     renderDeck();
+    if (newList && !pick && !view && search.isConnected) runSearch();
   }
 
   // Applica una modifica alla bozza registrandola nella cronologia (fn può non cambiare nulla).
@@ -809,6 +819,7 @@ export function showEditor(app, { side = null, embed = null } = {}) {
   banSel.addEventListener("change", () => {
     banlist = banlistByName(banSel.value);
     settings.lastBanlist = banSel.value;
+    if (!single && !side && !pool && !collect) settings.deckBanlists = { ...settings.deckBanlists, [deck.id]: banSel.value };
     renderDeck();
     runSearch();
   });
@@ -948,6 +959,8 @@ export function showEditor(app, { side = null, embed = null } = {}) {
       ["File .ydk…", async () => importHere(await importDeck("file"))],
     ]),
     menu("Export ▾", [
+      // a un amico (gli arriva anche se è offline) o con un link (ui/deck-share.js)
+      ["Share (friend or link)…", async () => (await import("./deck-share.js")).shareDeck(deck)],
       ["Download .ydk", () => download(`${deck.name}.ydk`, toYdk(deck))],
       ["Copy ydke://", () => navigator.clipboard?.writeText(toYdke(deck)).then(() => toast("ydke:// link copied"))],
       ["Copy Omega code", async () => navigator.clipboard?.writeText(await toOmega(deck)).then(() => toast("Omega deck code copied"))],
@@ -1028,6 +1041,8 @@ export function showEditor(app, { side = null, embed = null } = {}) {
     "div.editor-toolbar.side-toolbar",
     h("div.side-title", h("b", embed.title), view.subtitle ? h("span.muted", view.subtitle) : null, view.legend ? h("span.muted.small", view.legend) : null),
     h("div.spacer"),
+    // Azioni in più del chiamante (es. "Copy to my decks" dalla scheda di un giocatore): { label, icon, title, onClick }
+    ...(view?.actions ?? []).map((a) => h("button.btn", { title: a.title ?? "", onclick: () => a.onClick() }, a.icon ? icon(a.icon) : null, a.icon ? " " : null, a.label)),
     view?.choose
       ? h("button.btn", { onclick: () => { unmount(); embed.onDone(null); } }, "Cancel")
       : h("button.btn.primary", { onclick: () => { unmount(); embed.onDone(); } }, "Close")

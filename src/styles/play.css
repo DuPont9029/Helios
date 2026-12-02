@@ -876,3 +876,13 @@ button.combo-start:hover { border-color: var(--accent); background: rgba(56, 198
 .start-state-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
 .start-state-row > b { min-width: 64px; }
 .start-state-part { display: inline-flex; align-items: center; gap: 6px; }
+
+/* Condivisione di un mazzo (ui/deck-share.js): copertina, link e amici */
+.deck-share-head { display: flex; align-items: center; gap: 14px; }
+.deck-share-cover { width: 64px; flex: none; }
+.deck-share-cover .card { width: 100%; }
+.deck-share-head p { margin: 2px 0 0; }
+.deck-share-sec { display: flex; align-items: center; gap: 6px; margin: 6px 0 0; font: 700 13px var(--display); letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+.deck-share-link { display: flex; gap: 6px; }
+.deck-share-link .input { flex: 1; min-width: 0; font: 12px var(--mono); }
+.modal.deck-share .friend-list { max-height: 40vh; overflow: auto; }

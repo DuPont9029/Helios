@@ -10,7 +10,7 @@
 //   In duello la presenza porta anche le chiavi per guardarlo da spettatori (vedi spectate.js).
 import { SimplePool } from "nostr-tools/pool";
 import { finalizeEvent, getPublicKey, generateSecretKey } from "nostr-tools/pure";
-import { wrapEvent, unwrapEvent } from "nostr-tools/nip59";
+import { wrapEvent, unwrapEvent, createRumor, createSeal } from "nostr-tools/nip59";
 import * as nip44 from "nostr-tools/nip44";
 import { settings } from "../data/settings.js";
 import { identity, toHex, fromHex } from "./identity.js";
@@ -152,6 +152,19 @@ function sendTo(pk, msg, extra) {
   return publish(ev, extra);
 }
 
+/**
+ * Come sendTo, ma il gift wrap ha l'ora vera invece di una a caso negli ultimi due giorni: l'inbox legge gli ultimi
+ * due giorni, così un amico offline trova il messaggio per tutto quel tempo (mazzi condivisi).
+ */
+function sendToNow(pk, msg) {
+  if (!pool) return Promise.resolve(0);
+  const rumor = createRumor({ kind: KIND, created_at: now(), tags: [["t", MSG_TAG]], content: JSON.stringify({ ...msg, name: cleanName(settings.name) }) }, sk());
+  const seal = createSeal(rumor, sk(), pk);
+  const wk = generateSecretKey();
+  const wrap = finalizeEvent({ kind: 1059, created_at: now(), tags: [["p", pk]], content: nip44.v2.encrypt(JSON.stringify(seal), nip44.v2.utils.getConversationKey(wk, pk)) }, wk);
+  return publish(wrap);
+}
+
 const friend = (pk) => state.friends.find((f) => f.pk === pk);
 const isFriend = (pk) => friend(pk)?.status === "friend";
 
@@ -180,7 +193,9 @@ function seen(id) {
   return false;
 }
 
-const handlers = { invite: new Set(), reply: new Set(), cancel: new Set(), request: new Set(), direct: new Set(), watch: new Set(), names: new Set() };
+const handlers = { invite: new Set(), reply: new Set(), cancel: new Set(), request: new Set(), direct: new Set(), watch: new Set(), names: new Set(), deck: new Set() };
+/** Mazzi condivisi arrivati prima che la UI si registrasse (onDeckShare). */
+const pendingDecks = [];
 /** Inviti ricevuti da un amico: fn({ id, from, name, room, rules, expires }). */
 export const onInvite = (fn) => (handlers.invite.add(fn), () => handlers.invite.delete(fn));
 /** Risposte ai nostri inviti: fn({ id, from, accept, reason }). */
@@ -293,6 +308,17 @@ function receive(wrap) {
       if (handlers.names.size) emit(handlers.names, { ...m, from, name, at });
       else pendingNames.push({ ...m, from, name, at });
       return;
+    case "deck-share": {
+      // mazzo mandato da un amico (ui/deck-share.js): se eravamo offline arriva alla riconnessione
+      if (at <= now() - TWO_DAYS - 600) return;
+      if (!isFriend(from)) return unsee(wrap.id); // amici non ancora scaricati: si rilegge alla prossima connessione
+      const deck = cleanDeck(m.deck);
+      if (!deck) return;
+      const msg = { from, name, at, deck };
+      if (handlers.deck.size) emit(handlers.deck, msg);
+      else pendingDecks.push(msg);
+      return;
+    }
     default:
       // Matchmaking con sconosciuti (matchmaking.js): solo messaggi recenti, il resto lo controlla lui.
       if (typeof m.t === "string" && m.t.startsWith("mm-") && at > now() - 120) emit(handlers.direct, { ...m, from, name, at, relay: seenOn(wrap.id)[0] ?? null });
@@ -305,6 +331,23 @@ export function onNameMessage(fn) {
   for (const m of pendingNames.splice(0)) fn(m);
   return () => handlers.names.delete(fn);
 }
+
+/** Mazzo condiviso: { name, main, extra, side } con codici numerici, o null se non valido. */
+function cleanDeck(d) {
+  const part = (a, max) => (Array.isArray(a) && a.length <= max && a.every((c) => Number.isInteger(c) && c > 0 && c < 2 ** 32) ? a : null);
+  const main = part(d?.main, 200), extra = part(d?.extra ?? [], 100), side = part(d?.side ?? [], 100);
+  if (!main || !extra || !side || !(main.length + extra.length + side.length)) return null;
+  return { name: String(d.name ?? "").replace(/\s+/g, " ").trim().slice(0, 60) || "Shared Deck", main, extra, side };
+}
+
+/** Mazzi condivisi dagli amici: fn({ from, name, at, deck: { name, main, extra, side } }). */
+export function onDeckShare(fn) {
+  handlers.deck.add(fn);
+  for (const m of pendingDecks.splice(0)) fn(m);
+  return () => handlers.deck.delete(fn);
+}
+/** Manda un mazzo a un amico; restituisce quanti relay l'hanno accettato. */
+export const sendDeck = (pk, deck) => sendToNow(pk, { t: "deck-share", deck: { name: deck.name, main: deck.main, extra: deck.extra, side: deck.side ?? [] } });
 
 /** Messaggi degli amici che guardano i nostri duelli: fn({ t: "watch-hello"|"watch-bye"|"watch-note", id, from, name, ... }). */
 export const onWatchMessage = (fn) => (handlers.watch.add(fn), () => handlers.watch.delete(fn));
@@ -533,6 +576,7 @@ export function startSocial({ status, watch } = {}) {
   if (watch) watchOf = watch;
   stopSocial();
   pendingNames.length = 0;
+  pendingDecks.length = 0;
   state = load();
   persist();
   pool = new SimplePool({ enablePing: true, enableReconnect: true });

@@ -15,6 +15,11 @@ Nessun bug aperto.
 
 ## 2. Corretti, da testare
 
+### Mobile
+- [ ] **Filtri del deck builder invisibili su mobile**: ![bug_1](cardsfrommobile.jpg) da mobile (portrait e landscape) nelle schede Cards e Bookmarks i filtri aperti non apparivano (in History solo se c'erano pochi risultati). I filtri venivano schiacciati ad altezza zero dai risultati; ora su mobile hanno la loro altezza e scorrono con il pannello.
+- [ ] **Barra Chain sopra la finestra di scelta**: ![bug_2](telegram-cloud-photo-size-4-5798822637428478654-y.jpg) in landscape su mobile la barra con timer e Chain copriva il titolo della finestra per scegliere una carta. Ora le finestre del duello partono sotto la barra (altezza misurata).
+- [ ] **Activate coperto dall'anteprima della carta**: in mobile portrait il menu con Activate (effetti ignition) finiva sotto l'anteprima della carta in alto. Ora il menu si mette dove non la copre (sopra o sotto la carta) e comunque sta sopra l'anteprima.
+
 ### Username e card NFT
 - [ ] **View my card senza scroll**: in Settings → View my card la scheda non scorreva e le carte dei mazzi in fondo restavano tagliate. Ora la finestra scorre (la scheda veniva schiacciata e tagliata invece di andare in overflow).
 - [ ] **Richiesta di pagamento dello username che non arriva**: la richiesta di pagare username o card a un amico spesso andava persa: arrivava prima che la pagina fosse pronta a gestirla (il gestore parte solo dopo il controllo dello username su Ethereum) e, segnata come letta, i relay non la rimandavano più; si perdeva anche ricaricando la pagina o se la lista amici non era ancora scaricata. Ora i messaggi arrivati prima si tengono da parte, le richieste aperte si salvano nel browser e quelle di amici non ancora scaricati si rileggono dopo la sincronizzazione.
