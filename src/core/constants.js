@@ -107,6 +107,8 @@ export const BATTLE = { ACTIVATE: 0, ATTACK: 1, TO_M2: 2, TO_EP: 3 };
 export const HINT = {
   EVENT: 1, MESSAGE: 2, SELECTMSG: 3, OPSELECTED: 4, EFFECT: 5, RACE: 6, ATTRIB: 7,
   CODE: 8, NUMBER: 9, CARD: 10, ZONE: 11,
+  // Helios: Duel.Hint(200, p, 0) negli script delle carte personalizzate = da qui il giocatore p non può arrendersi
+  NO_SURRENDER: 200,
 };
 
 export const QUERY = {

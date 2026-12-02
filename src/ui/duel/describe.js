@@ -162,6 +162,7 @@ function describeParts(m, names, canSee, ctx) {
         case HINT.ATTRIB: return { cls: "hint", text: `Declared Attribute: ${attributeName(Number(m.hint))}` };
         case HINT.CODE: return { cls: "hint", text: t`Declared card: ${C(Number(m.hint))}` };
         case HINT.NUMBER: return { cls: "hint", text: `Declared number: ${m.hint}` };
+        case HINT.NO_SURRENDER: return { cls: "hint", text: `${who(m.player)} can no longer surrender this Duel` };
         default: return null;
       }
     case MSG.WIN: return { cls: "turn", text: m.player === 2 ? "Draw!" : `${who(m.player)} wins the Duel!` };
