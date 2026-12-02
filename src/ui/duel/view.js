@@ -463,7 +463,7 @@ export class DuelView {
     this.settingsMenu = h("div.settings-menu", { hidden: true },
       h("label.anim-speed", h("span", "Animations"), h("input", { type: "range", min: 0, max: 2, step: 0.25, value: settings.animSpeed, oninput: (e) => (settings.animSpeed = +e.target.value) })),
       fullscreenButton("btn", "Fullscreen"),
-      this.opts.onSurrender && h("button.btn.danger", { onclick: () => { this.toggleMenu(null); this.opts.onSurrender(); } }, "Surrender"),
+      (this.surrenderBtn = this.opts.onSurrender ? h("button.btn.danger", { onclick: () => { this.toggleMenu(null); this.opts.onSurrender(); } }, "Surrender") : null),
       h("button.btn.duel-leave", { onclick: () => { this.toggleMenu(null); this.opts.onLeave?.(); } }, "Leave"));
     this.settingsMenu.addEventListener("click", (e) => e.stopPropagation());
     const gear = h("button.gear-btn", { title: "Settings", onclick: (e) => { e.stopPropagation(); this.toggleMenu(this.settingsMenu); } }, h("span.icon", { "aria-hidden": "true" }, "settings"));
@@ -1197,6 +1197,11 @@ export class DuelView {
     this.fillLingering(m.body);
     this.lingeringModal = m;
     m.result.then(() => this.lingeringModal === m && (this.lingeringModal = null));
+  }
+
+  /** Pulsante Surrender: nascosto quando una carta toglie la resa al giocatore. */
+  setSurrender(allowed) {
+    if (this.surrenderBtn) this.surrenderBtn.hidden = !allowed;
   }
 
   async animate(m) {

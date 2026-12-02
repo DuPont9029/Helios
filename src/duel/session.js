@@ -5,7 +5,7 @@ import { DATA_URL, db, getCard } from "../data/db.js";
 import { SimpleAI, PassAI } from "../core/ai.js";
 import { DuelView } from "../ui/duel/view.js";
 import { confirmModal, toast } from "../ui/modal.js";
-import { MSG, DUEL, IDLE, BATTLE, LOC } from "../core/constants.js";
+import { MSG, DUEL, IDLE, BATTLE, LOC, HINT } from "../core/constants.js";
 import { DuelClock, TIMER_PRESETS } from "./clock.js";
 import { applySleeves } from "../data/sleeve.js";
 import { recordGame, seriesLabel } from "./series.js";
@@ -113,6 +113,8 @@ export class DuelSession {
     if (this.trainer) this.trainer.me = cfg.me;
     // Rivincita (solo P2P): chi l'ha chiesta tra noi e l'avversario.
     this.rematch = { me: false, opp: false, oppLeft: false, started: false, ui: null };
+    // Giocatori a cui una carta ha tolto la resa (Duel.Hint(HINT.NO_SURRENDER, p, 0)).
+    this.noSurrender = [false, false];
     const p2p = cfg.controllers.includes("remote");
     this.view = new DuelView({
       me: cfg.me,
@@ -283,7 +285,8 @@ export class DuelSession {
     // Colpo del Moai dell'avversario: al massimo 3 ogni 5 secondi.
     const moaiOk = rateLimit(3, 5000);
     mux.on("moai", () => moaiOk() && this.view.opponentMoai());
-    mux.on("surrender", () => this.finish({ winner: this.cfg.me, text: "Your opponent surrendered" }));
+    // Resa dell'avversario: non vale se una carta gliel'ha tolta (stesso core, quindi lo sa anche il suo client).
+    mux.on("surrender", () => !this.noSurrender[1 - this.cfg.me] && this.finish({ winner: this.cfg.me, text: "Your opponent surrendered" }));
     // "Tempo scaduto" dall'avversario: vale solo per il suo giocatore (equivale ad arrendersi). Il proprio
     // timeout lo decide solo il proprio orologio: un messaggio che dice il contrario si ignora.
     mux.on("timeout", (m) => {
@@ -311,8 +314,14 @@ export class DuelSession {
     }
     mux.on("bye", () => {
       this.opponentLeft("Your opponent left");
-      this.finish({ winner: this.cfg.me, text: "Your opponent left the Duel", rematch: false });
+      // Avversario senza resa (tolta da una carta): uscendo perde tutta la partita. Lo stato è quello del
+      // nostro core, non del messaggio.
+      const matchKill = !this.over && this.noSurrender[1 - this.cfg.me];
+      this.finish({ winner: this.cfg.me, text: matchKill ? "Your opponent left: Match Victory" : "Your opponent left the Duel", rematch: false, matchKill });
     });
+    // Chiudere la scheda senza resa conta come uscire (perdita della partita), non come collegamento perso.
+    this.onPageHideNoSurrender = () => !this.over && this.noSurrender[this.cfg.me] && this.send({ t: "bye" });
+    addEventListener("pagehide", this.onPageHideNoSurrender);
     mux.on("rematch", () => {
       this.rematch.opp = true;
       this.updateRematch();
@@ -384,6 +393,8 @@ export class DuelSession {
       if (this.clock && res.messages.some((m) => m.type === MSG.NEW_TURN)) this.clock.newTurn();
       // Vittoria del Match per effetto di una carta ("Victory Dragon"): vale per tutta la partita al meglio di N.
       if (res.messages.some((m) => m.type === MSG.MATCH_KILL)) this.matchKill = true;
+      // Duel.Hint(HINT.NO_SURRENDER, p, 0) da una carta: il giocatore p non può più arrendersi in questo duello.
+      for (const m of res.messages) if (m.type === MSG.HINT && m.hint_type === HINT.NO_SURRENDER) this.blockSurrender(m.player);
       // Summon in sospeso: diventa definitiva appena avviene o il core chiede altro (anche all'avversario).
       const next = res.prompt;
       const done = this.pending?.kind === "summon" && res.messages.some((m) => DONE_MSGS.has(m.type));
@@ -579,7 +590,8 @@ export class DuelSession {
     // Partita al meglio di N: il duello conta per il punteggio; uscite e disconnessioni chiudono la partita.
     const series = this.cfg.match?.bestOf > 1 ? this.cfg.match : null;
     let nextGame = false;
-    if (series && rematch) {
+    // Uscita di chi non può arrendersi (matchKill): la partita si chiude con la sua sconfitta.
+    if (series && (rematch || matchKill)) {
       const outcome = winner === this.cfg.me ? "me" : winner === 0 || winner === 1 ? "opp" : null;
       recordGame(series, outcome, matchKill);
       this.view.setMatchInfo(series);
@@ -764,8 +776,16 @@ export class DuelSession {
     this.updateRematch();
   }
 
+  /** Una carta ha tolto la resa al giocatore p (fino alla fine del duello). */
+  blockSurrender(p) {
+    if (this.noSurrender[p]) return;
+    this.noSurrender[p] = true;
+    if (p === this.cfg.me) this.view.setSurrender(false);
+  }
+
   async surrender() {
     if (this.over) return;
+    if (this.noSurrender[this.cfg.me]) return toast("A card's effect prevents you from surrendering this Duel");
     // Sopra a qualsiasi altra finestra aperta (scelte del duello comprese).
     if (!(await confirmModal("Surrender?", "Your opponent will win the Duel.", "Surrender", "Cancel", { top: true }))) return;
     this.send({ t: "surrender" });
@@ -773,7 +793,13 @@ export class DuelSession {
   }
 
   async leave() {
-    if (!this.over && !this.cfg.practice && !(await confirmModal("Leave the Duel?", this.cfg.ranked ? "You will lose the current Duel (ranked: it counts as a loss)." : "You will lose the current Duel.", "Leave", "Stay", { top: true }))) return;
+    // Resa tolta da una carta: chi esce perde tutta la partita (al meglio di N), non solo il duello.
+    const matchLoss = !this.over && this.noSurrender[this.cfg.me];
+    const warning = matchLoss
+      ? "A card's effect prevents you from surrendering: leaving now loses the whole Match."
+      : this.cfg.ranked ? "You will lose the current Duel (ranked: it counts as a loss)." : "You will lose the current Duel.";
+    if (!this.over && !this.cfg.practice && !(await confirmModal("Leave the Duel?", warning, "Leave", "Stay", { top: true, danger: matchLoss }))) return;
+    if (matchLoss && this.cfg.match?.bestOf > 1) recordGame(this.cfg.match, "opp", true);
     if (!this.over) this.cfg.ranked?.resign(); // classificata: chi esce perde
     if (!this.over) this.endBroadcast({ winner: 1 - this.cfg.me, why: "You left the Duel", over: true });
     if (!this.over) this.keepReplay(1 - this.cfg.me, "You left the Duel");
@@ -789,6 +815,7 @@ export class DuelSession {
     this.broadcast?.close();
     this.offReport?.();
     if (this.onPageHide) removeEventListener("pagehide", this.onPageHide);
+    if (this.onPageHideNoSurrender) removeEventListener("pagehide", this.onPageHideNoSurrender);
     this.offClose?.();
     this.clearSleeves?.();
     clearTimeout(this.timeout);
