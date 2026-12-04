@@ -1,12 +1,14 @@
 // Mano e board di partenza in Vs CPU e Test Duel: le carte si scelgono nella schermata del deck builder
 // (openCardCollector, come lo stato di partenza del Combo Trainer) e si passano al motore con cfg.top, cfg.handSize
 // e cfg.place (vedi DuelEngine.start). L'ultima scelta resta in settings.localStart.
-import { h, icon } from "./dom.js";
+import { h, icon, scrollText } from "./dom.js";
 import { miniCards } from "./card.js";
 import { openCardCollector } from "./editor.js";
+import { alertModal } from "./modal.js";
 import { settings } from "../data/settings.js";
 import { getCard, cardName, isExtraDeckCard } from "../data/db.js";
-import { TYPE, LOC, POS } from "../core/constants.js";
+import { LOC, POS } from "../core/constants.js";
+import { ZONES, POSITIONS, isXyz, fieldFrom, cleanField, placeField } from "./board-setup.js";
 
 const SIDES = ["me", "opp"];
 // banishedDown: le carte bandite coperte (nel deck builder stanno nella stessa parte delle bandite scoperte).
@@ -15,16 +17,14 @@ const emptySide = () => ({ hand: [], field: [], gy: [], banished: [], banishedDo
 const empty = () => ({ me: emptySide(), opp: emptySide() });
 
 const codes = (v) => (Array.isArray(v) ? v.filter((c) => Number.isInteger(c) && c > 0) : []);
+// field: [{ code, zone, pos, mats? }] (vedi board-setup.js); le scelte salvate prima erano solo i codici.
 function clean(s) {
   const out = empty();
-  for (const side of SIDES) for (const k of KEYS) out[side][k] = codes(s?.[side]?.[k]);
+  for (const side of SIDES) for (const k of KEYS) out[side][k] = k === "field" ? cleanField(s?.[side]?.[k]) : codes(s?.[side]?.[k]);
   return out;
 }
 const count = (s) => SIDES.reduce((n, side) => n + KEYS.reduce((m, k) => m + s[side][k].length, 0), 0);
 
-const type = (code) => getCard(code)?.type ?? 0;
-const isMonster = (code) => (type(code) & TYPE.MONSTER) !== 0;
-const isFieldSpell = (code) => (type(code) & TYPE.FIELD) !== 0;
 const noExtra = (card) => card && !isExtraDeckCard(card);
 
 /**
@@ -39,11 +39,12 @@ export function startStateBox({ labels = { me: "You", opp: "Opponent" } } = {}) 
     const n = count(state);
     const row = (side) => {
       const s = state[side];
-      const parts = [["Hand", s.hand], ["Field", s.field], ["GY", s.gy]].filter(([, l]) => l.length);
+      const parts = [["Hand", s.hand], ["GY", s.gy]].filter(([, l]) => l.length);
       const banished = s.banished.length + s.banishedDown.length;
-      return parts.length || banished ? h("div.start-state-row", h("b", labels[side]),
+      return parts.length || banished || s.field.length ? h("div.start-state-row", h("b", labels[side]),
         parts.map(([l, list]) => h("span.start-state-part", h("span.muted.small", `${l} ${list.length}`), miniCards(list))),
-        banished ? h("span.start-state-part", h("span.muted.small", `Banished ${banished}`), banishedList(s)) : null) : null;
+        banished ? h("span.start-state-part", h("span.muted.small", `Banished ${banished}`), banishedList(s)) : null,
+        s.field.length ? h("div.start-state-field", h("span.muted.small", `Field ${s.field.length}: zone, position and Xyz Materials`), fieldList(s.field)) : null) : null;
     };
     summary.replaceChildren(
       ...[n ? null : h("span.muted.small", "Normal start: shuffled Decks and a random hand. Choose cards to start with a precise hand, or with cards already on the field, in the GY or banished."),
@@ -53,9 +54,37 @@ export function startStateBox({ labels = { me: "You", opp: "Opponent" } } = {}) 
           n ? h("button.btn.small.ghost", { type: "button", onclick: () => { state = empty(); settings.localStart = null; paint(); } }, "Clear") : null),
       ].filter(Boolean));
   };
+  const save = () => { settings.localStart = count(state) ? state : null; paint(); };
+  /** Carte sul campo: zona, posizione (Attacco, Difesa, coperta) e, per gli Xyz, i materiali sotto. */
+  function fieldList(list) {
+    return h("div.setup-field", list.map((x, i) => {
+      const zone = h("select.select", { title: "Zone" }, ZONES.map(([z, l]) => h("option", { value: z, disabled: z !== x.zone && list.some((y) => y.zone === z) }, l)));
+      zone.value = x.zone;
+      zone.addEventListener("change", () => { x.zone = zone.value; if (x.zone[0] !== "m") delete x.mats; save(); });
+      const pos = h("select.select", { title: "Position" }, POSITIONS.map(([p, l]) => h("option", { value: p }, l)));
+      pos.value = x.pos;
+      pos.addEventListener("change", () => { x.pos = pos.value; save(); });
+      const mats = isXyz(x.code) && x.zone[0] === "m"
+        ? h("button.btn.small.ghost.setup-mats", { type: "button", title: "Xyz Materials under this monster (in the Deck Builder)", onclick: () => editMats(x) },
+          icon("layers"), x.mats?.length ? [miniCards(x.mats), ` ${x.mats.length} material${x.mats.length > 1 ? "s" : ""}`] : " Materials")
+        : null;
+      return h("div.setup-field-row",
+        h("span.setup-field-name", { title: cardName(x.code) }, miniCards([x.code]), scrollText(cardName(x.code))),
+        zone, pos,
+        h("button.btn.small.ghost", { type: "button", title: "Remove", onclick: () => { list.splice(i, 1); save(); } }, icon("close")),
+        mats);
+    }));
+  }
+  async function editMats(x) {
+    const v = await openCardCollector({ title: cardName(x.code), subtitle: "Xyz Materials", parts: [{ key: "mats", label: "Materials", cards: x.mats ?? [], max: 10, hint: "the cards under this Xyz Monster at the start" }], active: "mats" });
+    if (!v) return;
+    const mats = codes(v.mats);
+    if (mats.length) x.mats = mats;
+    else delete x.mats;
+    save();
+  }
   /** Carte bandite: l'occhio le gira (scoperta / coperta), × le toglie. */
   function banishedList(s) {
-    const save = () => { settings.localStart = count(state) ? state : null; paint(); };
     const chip = (code, i, down) =>
       h(`span.chip.banished-chip${down ? ".down" : ""}`, miniCards([code]), cardName(code),
         h("button.chip-btn", {
@@ -71,7 +100,7 @@ export function startStateBox({ labels = { me: "You", opp: "Opponent" } } = {}) 
     const banishedPart = (side) => part(side, "banished", "banished", { cards: [...state[side].banished, ...state[side].banishedDown], hint: "face-up; the eye in the summary turns a card face-down" });
     const parts = SIDES.flatMap((side) => [
       part(side, "hand", "starting hand", { filter: noExtra, max: 20, hint: "always in the opening hand; the rest of the hand is drawn as usual" }),
-      part(side, "field", "field", { max: 13, hint: "monsters face-up in Attack Position, Field Spells face-up, other Spells and Traps Set" }),
+      part(side, "field", "field", { cards: state[side].field.map((x) => x.code), max: 13, hint: "zone, position (Attack, Defense or face-down) and Xyz Materials: in the summary after closing" }),
       part(side, "gy", "GY"),
       banishedPart(side),
     ]);
@@ -79,7 +108,11 @@ export function startStateBox({ labels = { me: "You", opp: "Opponent" } } = {}) 
     if (!v) return;
     const next = empty();
     for (const side of SIDES) {
-      for (const k of ["hand", "field", "gy"]) next[side][k] = codes(v[`${side}_${k}`]);
+      for (const k of ["hand", "gy"]) next[side][k] = codes(v[`${side}_${k}`]);
+      // il campo tiene zona, posizione e materiali delle carte che c'erano già
+      const { field, dropped } = fieldFrom(state[side].field, codes(v[`${side}_field`]));
+      next[side].field = field;
+      if (dropped) alertModal("Field", `${dropped} card${dropped > 1 ? "s" : ""} not placed: all zones are already used.`);
       // restano coperte tante copie quante lo erano prima
       const down = [...state[side].banishedDown];
       for (const code of codes(v[`${side}_banished`])) {
@@ -94,23 +127,6 @@ export function startStateBox({ labels = { me: "You", opp: "Opponent" } } = {}) 
   }
   paint();
   return { el: box, read: () => (count(state) ? clean(state) : null) };
-}
-
-/** Zone libere per le carte del campo: mostri nelle Main Monster Zone (poi Extra), Field Spell nella sua zona. */
-function placeField(player, list) {
-  const out = [];
-  const used = new Set();
-  const take = (zones) => zones.find((z) => !used.has(z));
-  for (const code of list) {
-    const monster = isMonster(code);
-    const zone = isFieldSpell(code) ? take(["f"]) : monster ? take(["m2", "m1", "m3", "m0", "m4", "m5", "m6"]) : take(["s2", "s1", "s3", "s0", "s4"]);
-    if (!zone) continue; // zone piene: la carta resta fuori
-    used.add(zone);
-    if (zone === "f") out.push({ player, code, location: LOC.SZONE, sequence: 5, position: POS.FACEUP_ATTACK });
-    else if (monster) out.push({ player, code, location: LOC.MZONE, sequence: +zone.slice(1), position: POS.FACEUP_ATTACK });
-    else out.push({ player, code, location: LOC.SZONE, sequence: +zone.slice(1), position: POS.FACEDOWN });
-  }
-  return out;
 }
 
 /**
@@ -133,6 +149,7 @@ export function startDuelConfig(state, { decks, me, hand }) {
       ...s.gy.map((code) => ({ player: p, code, location: LOC.GRAVE, sequence: 0, position: POS.FACEUP_ATTACK })),
       ...s.banished.map((code) => ({ player: p, code, location: LOC.REMOVED, sequence: 0, position: POS.FACEUP_ATTACK })),
       ...s.banishedDown.map((code) => ({ player: p, code, location: LOC.REMOVED, sequence: 0, position: POS.FACEDOWN }))];
+    // i materiali Xyz (OVERLAY) escono anche loro dal mazzo
     for (const c of placed) drop(c.code);
     out.place.push(...placed);
     if (s.hand.length) {

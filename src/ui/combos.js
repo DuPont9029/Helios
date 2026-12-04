@@ -3,6 +3,7 @@
 // più combo di un mazzo. Le combo si provano in un duello dove il trainer controlla i passi e l'avversario
 // interrompe dove deciso.
 import { h, clear, icon, scrollText } from "./dom.js";
+import { ZONES, POSITIONS, isMonster, isFieldSpell, isPendulum, isXyz, freeZone, fieldFrom as sharedFieldFrom, placeField } from "./board-setup.js";
 import { cardFace, miniCards } from "./card.js";
 import { openModal, toast, confirmModal, alertModal, promptModal } from "./modal.js";
 import { db, getCard, cardName, isExtraDeckCard, statLine, typeLine, byPopularity } from "../data/db.js";
@@ -581,26 +582,7 @@ export function pickCard({ title = "Choose a card", suggest = [], filter = () =>
 
 // ------------------------------------------------------------- editor della combo
 
-const ZONES = [
-  ...[0, 1, 2, 3, 4].map((i) => [`m${i}`, `Main Monster Zone ${i + 1}`]),
-  ["m5", "Extra Monster Zone (left)"],
-  ["m6", "Extra Monster Zone (right)"],
-  ...[0, 1, 2, 3, 4].map((i) => [`s${i}`, `Spell & Trap Zone ${i + 1}${i === 0 ? " / left Pendulum Zone" : i === 4 ? " / right Pendulum Zone" : ""}`]),
-  ["f", "Field Zone"],
-];
-const POSITIONS = [["atk", "Face-up Attack / face-up"], ["def", "Face-up Defense"], ["set", "Face-down (Set)"]];
 const TAG_SUGGESTIONS = ["Omni-negate", "Negate", "Pop", "Floodgate", "Interruption", "Banish", "Bounce", "Spin", "Follow-up", "Recursion", "Search", "Protection", "Extender", "Hand trap check"];
-const isMonster = (code) => ((getCard(code)?.type ?? 0) & TYPE.MONSTER) !== 0;
-const isFieldSpell = (code) => ((getCard(code)?.type ?? 0) & TYPE.FIELD) !== 0;
-const isPendulum = (code) => ((getCard(code)?.type ?? 0) & TYPE.PENDULUM) !== 0;
-const isXyz = (code) => ((getCard(code)?.type ?? 0) & TYPE.XYZ) !== 0;
-
-/** Zona più adatta libera per una carta (mostri nelle zone mostri, magie di terreno nella Field Zone...). */
-function freeZone(list, code) {
-  const taken = new Set(list.map((x) => x.zone));
-  const pref = isFieldSpell(code) ? ["f"] : isMonster(code) ? ["m2", "m1", "m3", "m0", "m4", "m5", "m6"] : ["s2", "s1", "s3", "s0", "s4"];
-  return pref.find((z) => !taken.has(z)) ?? ZONES.map(([z]) => z).find((z) => !taken.has(z)) ?? null;
-}
 
 const emptySetup = () => ({ me: { field: [], gy: [], banished: [], banishedDown: [], deckTop: [] }, opp: { field: [], gy: [], banished: [], banishedDown: [], hand: [], deckTop: [], extra: [] } });
 
@@ -1072,22 +1054,9 @@ function editCombo(combo, { decks = loadDecks(), cards = null, setup = false, tr
   const noExtra = (card) => !isExtraDeckCard(card);
   /** Carte sul campo dopo la schermata: quelle che c'erano tengono zona e posizione, le nuove vanno in una zona libera. */
   function fieldFrom(old, codes) {
-    const left = [...old];
-    const out = [];
-    const fresh = [];
-    for (const code of codes) {
-      const i = left.findIndex((x) => x.code === code);
-      if (i >= 0) out.push(left.splice(i, 1)[0]);
-      else fresh.push(code);
-    }
-    let dropped = 0;
-    for (const code of fresh) {
-      const zone = freeZone(out, code);
-      if (!zone) dropped++;
-      else out.push({ code, zone, pos: isMonster(code) || isFieldSpell(code) ? "atk" : "set" });
-    }
+    const { field, dropped } = sharedFieldFrom(old, codes);
     if (dropped) alertModal("Field", `${plural(dropped, "card")} not placed: all zones are already used.`);
-    return out;
+    return field;
   }
   /** Stato di partenza nella schermata del deck builder; active: la parte da riempire per prima. */
   /** Materiali Xyz di un mostro della board di partenza, scelti nel deck builder. */
@@ -1759,21 +1728,7 @@ function startDuel(app, deck, combo, controller, title, { watch = null, onExit =
 
 /** Carte dello stato di partenza per il motore (vedi DuelEngine.start, cfg.place). */
 function placeCards(player, side) {
-  const out = [];
-  for (const x of side.field ?? []) {
-    // Mostro Pendulum scoperto nella prima o nell'ultima zona Magie/Trappole: è una scala (zona Pendulum).
-    if ((x.zone === "s0" || x.zone === "s4") && x.pos !== "set" && isPendulum(x.code)) {
-      out.push({ player, code: x.code, location: LOC.PZONE, sequence: x.zone === "s0" ? 0 : 1 });
-      continue;
-    }
-    const location = x.zone[0] === "m" ? LOC.MZONE : LOC.SZONE;
-    const sequence = x.zone === "f" ? 5 : +x.zone.slice(1);
-    const monster = location === LOC.MZONE;
-    const position = x.pos === "set" ? (monster ? POS.FACEDOWN_DEFENSE : POS.FACEDOWN) : x.pos === "def" && monster ? POS.FACEUP_DEFENSE : POS.FACEUP_ATTACK;
-    out.push({ player, code: x.code, location, sequence, position });
-    // materiali Xyz: sotto il mostro in quella zona (vedi DuelEngine.start)
-    if (monster) for (const code of x.mats ?? []) out.push({ player, code, location: LOC.OVERLAY, sequence });
-  }
+  const out = placeField(player, side.field);
   for (const code of side.gy ?? []) out.push({ player, code, location: LOC.GRAVE, sequence: 0, position: POS.FACEUP_ATTACK });
   for (const code of side.banished ?? []) out.push({ player, code, location: LOC.REMOVED, sequence: 0, position: POS.FACEUP_ATTACK });
   for (const code of side.banishedDown ?? []) out.push({ player, code, location: LOC.REMOVED, sequence: 0, position: POS.FACEDOWN });

@@ -876,6 +876,8 @@ button.combo-start:hover { border-color: var(--accent); background: rgba(56, 198
 .start-state-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
 .start-state-row > b { min-width: 64px; }
 .start-state-part { display: inline-flex; align-items: center; gap: 6px; }
+/* carte sul campo: zona, posizione e materiali Xyz (come nel Combo Trainer) */
+.start-state-field { flex-basis: 100%; display: grid; gap: 4px; }
 
 /* Condivisione di un mazzo (ui/deck-share.js): copertina, link e amici */
 .deck-share-head { display: flex; align-items: center; gap: 14px; }
