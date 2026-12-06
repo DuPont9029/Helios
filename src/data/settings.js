@@ -31,7 +31,9 @@ const DEFAULTS = {
   roomModeChosen: false, // l'utente ha scelto lui dove creare le stanze (Settings)
   lastDeck: null,
   lastBanlist: null,
-  offlineDuel: false, // "Duel" nella home chiede Online o Offline (hotspot, Meshtastic): Settings → Offline Duel
+  offlineDuel: false, // senza internet i duelli online passano dalla radio Meshtastic o dalla rete locale (Settings → Offline Duel)
+  meshKind: "", // collegamento della radio Meshtastic: "serial" (USB) o "bluetooth"; "" = USB se il browser lo supporta
+  meshChannel: 0, // canale Meshtastic dei duelli (0 = primario)
   offlineSaved: "", // versione di Helios salvata sul dispositivo per l'uso senza internet (data/offline-store.js)
   deckBanlists: {}, // deck builder: banlist scelta per ogni mazzo ({ id del mazzo: nome della banlist })
   lastTimer: "omega",

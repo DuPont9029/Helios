@@ -152,8 +152,8 @@ function homeProfile(go) {
 }
 
 /**
- * Home; section = sottomenu: "duel" (duelli online e Limited), "training" (allenamento) e, con Offline Duel attivo in
- * Settings, "play" (Online o Offline) e "offline" (hotspot, Meshtastic). Senza Offline Duel "Duel" apre subito "duel".
+ * Home; section = sottomenu: "duel" (duelli online e Limited) e "training" (allenamento). Con Offline Duel attivo in
+ * Settings i duelli online, senza internet, passano da soli dalla radio Meshtastic o dalla rete locale (ui/play.js).
  */
 function home(section = null) {
   leaveCurrent();
@@ -163,33 +163,16 @@ function home(section = null) {
     h("button.menu-item", { onclick: go(onClick) }, h("span.menu-title", title), h("span.menu-sub", sub));
   const sub = (title, subtitle, to) => h("button.menu-item", { onclick: () => home(to) }, h("span.menu-title", title), h("span.menu-sub", subtitle));
   const offline = !!settings.offlineDuel;
-  const offlineScreen = (kind) => () => import("./ui/offline.js").then((m) => m.showOffline(app, kind));
   const m = db.manifest ?? {};
   const back = (to = null) => h("button.btn.ghost.round.page-back.menu-back", { title: "Back (right-click)", onclick: () => home(to) }, icon("chevron_left"));
   const nav = section === "duel"
     ? h(
         "nav.menu",
-        back(offline ? "play" : null),
+        back(),
         h("div.menu-section", "Online Duel"),
         item("Constructed", "Online Duels with your Decks · P2P via WebRTC", () => showOnline(app)),
         item("Limited", `Draft decks from a pool you curate · ${loadFormats().length} formats`, () => showDraft(app)),
         item("Replays", `Watch your Duels again, share them as a code or a video · ${listReplays().length} saved`, () => showReplays(app))
-      )
-    : section === "play"
-    ? h(
-        "nav.menu",
-        back(),
-        h("div.menu-section", "Duel"),
-        sub("Online Duel", "Constructed · Limited · Replays", "duel"),
-        sub("Offline Duel", "No internet: phone hotspot or Meshtastic radio", "offline")
-      )
-    : section === "offline"
-    ? h(
-        "nav.menu",
-        back("play"),
-        h("div.menu-section", "Offline Duel"),
-        item("Hotspot", "Same phone hotspot or Wi-Fi, no internet · connect by scanning QR codes", offlineScreen("hotspot")),
-        item("Meshtastic", "LoRa radios, even kilometers apart · Bluetooth or USB", offlineScreen("mesh"))
       )
     : section === "training"
     ? h(
@@ -203,7 +186,7 @@ function home(section = null) {
       )
     : h(
         "nav.menu",
-        sub("Duel", offline ? "Online · Offline (hotspot, Meshtastic)" : "Constructed · Limited · Replays", offline ? "play" : "duel"),
+        sub("Duel", offline ? "Constructed · Limited · Replays · without internet via Meshtastic or hotspot" : "Constructed · Limited · Replays", "duel"),
         item("Deck", `${loadDecks().length} decks · ${db.cards.size.toLocaleString("en-US")} cards`, () => showDeckList(app)),
         sub("Training", "Test Duel · Trainer · Vs CPU · HDPC", "training"),
         item("Settings", "Name, network, graphics", () => showSettings(app))

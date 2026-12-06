@@ -27,6 +27,8 @@ import { fieldList, fieldsBase, fieldFiles, isZip, storedSize, forgetZips, useZi
 import { COACHING } from "../data/features.js";
 import { offlineSupported, offlineStatus, saveOffline, removeOffline } from "../data/offline-store.js";
 import { STANDALONE } from "../data/bundle.js";
+import { meshSupport } from "../net/mesh-link.js";
+import { getRadio, currentRadio, radioLabel, onRadioChange, disconnectRadio, setMeshChannel } from "../net/mesh-play.js";
 
 /** Copia un testo segreto: prima si conferma. */
 async function copySecret(title, message, text) {
@@ -1017,8 +1019,9 @@ export function showSettings(app) {
 }
 
 /**
- * Offline Duel: "Duel" nella home chiede Online o Offline (hotspot, Meshtastic); sul sito Helios si salva sul
- * dispositivo per aprirlo e giocare senza internet (data/offline-store.js).
+ * Offline Duel: senza internet i duelli online passano dalla radio Meshtastic (Find a Duel, stanze) o dalla rete locale
+ * (codici invito, anche come QR); qui si sceglie e si prova la radio. Sul sito Helios si salva sul dispositivo per
+ * aprirlo e giocare senza internet (data/offline-store.js).
  */
 function offlineSection() {
   const info = h("p.muted.small");
@@ -1066,8 +1069,45 @@ function offlineSection() {
   draw();
   return h("section.card-box",
     h("h3", "Offline Duel"),
-    h("label.check", h("input", { type: "checkbox", checked: !!settings.offlineDuel, onchange: (e) => (settings.offlineDuel = e.target.checked) }), "Offline Duel: \"Duel\" lets you choose between Online and Offline (phone hotspot or Meshtastic radio)"),
+    h("label.check", h("input", { type: "checkbox", checked: !!settings.offlineDuel, onchange: (e) => (settings.offlineDuel = e.target.checked) }), "Offline Duel: without internet, Duels go through a Meshtastic radio (Find a Duel and Rooms) or the local network (invite codes, also as QR codes)"),
+    radioBox(),
     info, bar, actions);
+}
+
+/** Radio Meshtastic dei duelli senza internet: collegamento (USB o Bluetooth), canale e prova. */
+function radioBox() {
+  const support = meshSupport();
+  if (!support.serial && !support.bluetooth) return h("p.muted.small", "Meshtastic radio: not supported by this browser (use Chrome or Edge on Android, Windows, macOS or Linux).");
+  const state = h("span.muted.small");
+  const btn = h("button.btn.small");
+  const kind = h("select.select.small", { title: "How the radio is connected", onchange: (e) => (settings.meshKind = e.target.value) },
+    support.serial ? h("option", { value: "serial" }, "USB cable") : null,
+    support.bluetooth ? h("option", { value: "bluetooth" }, "Bluetooth") : null);
+  kind.value = settings.meshKind && [...kind.options].some((o) => o.value === settings.meshKind) ? settings.meshKind : kind.options[0].value;
+  const channel = h("select.select.small", { title: "Meshtastic channel used for Duels", onchange: (e) => setMeshChannel(+e.target.value) },
+    [0, 1, 2, 3, 4, 5, 6, 7].map((i) => h("option", { value: i }, i === 0 ? "0 (primary)" : String(i))));
+  channel.value = String(settings.meshChannel | 0);
+  const paint = () => {
+    const r = currentRadio();
+    state.textContent = r ? `Connected: ${radioLabel(r)}` : "Not connected: it is connected when you start a Duel without internet.";
+    btn.replaceChildren(icon(r ? "link_off" : "settings_input_antenna"), r ? " Disconnect" : " Connect now");
+    btn.onclick = r
+      ? () => disconnectRadio()
+      : () => {
+          state.textContent = "Connecting…";
+          getRadio({ ask: true, kind: kind.value, onStatus: (t) => (state.textContent = t) }).catch((e) => {
+            state.textContent = e.message;
+          });
+        };
+  };
+  const off = onRadioChange(() => (btn.isConnected ? paint() : off()));
+  paint();
+  return h("div.mesh-radio",
+    h("b", "Meshtastic radio"),
+    h("label.field.inline", h("span", "Connection"), kind),
+    h("label.field.inline", h("span", "Channel"), channel),
+    btn, state,
+    h("p.muted.small", "Both radios must use the same region, modem preset and channel. Close the Meshtastic app first: the radio accepts one connection at a time."));
 }
 
 /**

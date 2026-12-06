@@ -61,13 +61,20 @@ export const meshSupport = () => ({ bluetooth: !!navigator.bluetooth, serial: !!
 
 /**
  * Collega la radio. kind: "bluetooth" | "serial". La libreria di Meshtastic si carica solo qui.
+ * port / device: porta USB o radio Bluetooth già autorizzate (senza chiedere di nuovo); altrimenti il browser
+ * chiede di sceglierla (serve un clic dell'utente).
  * @returns {Promise<Radio>}
  */
-export async function connectRadio(kind) {
+export async function connectRadio(kind, { port = null, device: bt = null } = {}) {
   const { MeshDevice, Protobuf, Types } = await import("@meshtastic/core");
-  const transport = kind === "serial"
-    ? await (await import("@meshtastic/transport-web-serial")).TransportWebSerial.create()
-    : await (await import("@meshtastic/transport-web-bluetooth")).TransportWebBluetooth.create();
+  let transport;
+  if (kind === "serial") {
+    const { TransportWebSerial } = await import("@meshtastic/transport-web-serial");
+    transport = port ? await TransportWebSerial.createFromPort(port) : await TransportWebSerial.create();
+  } else {
+    const { TransportWebBluetooth } = await import("@meshtastic/transport-web-bluetooth");
+    transport = bt ? await TransportWebBluetooth.createFromDevice(bt) : await TransportWebBluetooth.create();
+  }
   const device = new MeshDevice(transport);
   // La libreria scrive ogni pacchetto nella console: niente log (gli errori arrivano comunque come eccezioni).
   if (device.log?.settings) device.log.settings.minLevel = 7;
@@ -149,7 +156,8 @@ export class Radio extends EventTarget {
 }
 
 /**
- * Host: manda il beacon finché qualcuno non entra. info: { name, data } (nome e versione dei dati, mostrati a chi cerca).
+ * Host: manda il beacon finché qualcuno non entra. info: { name, data, tag } (nome, versione dei dati e cosa offre:
+ * es. { c: codice della stanza } o { q: coda del matchmaking }).
  * @returns {{ ready: Promise<MeshLink>, cancel(): void }}
  */
 export function hostTable(radio, info, { every = 30000 } = {}) {
@@ -157,7 +165,7 @@ export function hostTable(radio, info, { every = 30000 } = {}) {
   let link = null;
   let timer = 0;
   let off = () => {};
-  const beacon = () => radio.send(packet(T.BEACON, room, 0, 0, jsonBody({ p: PROTO, n: String(info.name).slice(0, 24), d: info.data })), "broadcast");
+  const beacon = () => radio.send(packet(T.BEACON, room, 0, 0, jsonBody({ p: PROTO, n: String(info.name).slice(0, 24), d: info.data, ...(info.tag ? { t: info.tag } : {}) })), "broadcast");
   const ready = new Promise((resolve) => {
     off = radio.listen((pk, from) => {
       if (pk.type !== T.JOIN || pk.link !== room) return;
@@ -188,7 +196,7 @@ export function hostTable(radio, info, { every = 30000 } = {}) {
 }
 
 /**
- * Ospite: ascolta i beacon. onTables(list) a ogni novità; list = [{ node, id, name, data, room, seen }].
+ * Ospite: ascolta i beacon. onTables(list) a ogni novità; list = [{ node, id, name, data, tag, room, seen }].
  * @returns {{ join(table): Promise<MeshLink>, stop(): void }}
  */
 export function findTables(radio, onTables) {
@@ -198,7 +206,7 @@ export function findTables(radio, onTables) {
     if (pk.type !== T.BEACON) return;
     const b = readJson(pk.body);
     if (!b) return;
-    tables.set(from, { node: from, id: nodeId(from), name: String(b.n ?? "Duelist").slice(0, 24), data: String(b.d ?? "?"), proto: b.p, room: pk.link, seen: Date.now() });
+    tables.set(from, { node: from, id: nodeId(from), name: String(b.n ?? "Duelist").slice(0, 24), data: String(b.d ?? "?"), proto: b.p, tag: b.t && typeof b.t === "object" ? b.t : null, room: pk.link, seen: Date.now() });
     draw();
   });
   // i tavoli non più sentiti da 3 minuti spariscono

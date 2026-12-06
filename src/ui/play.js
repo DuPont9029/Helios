@@ -31,6 +31,8 @@ import { unpackSignal } from "../net/peer.js";
 import { watchFriend, reportsBox } from "./coaching.js";
 import { COACHING } from "../data/features.js";
 import { clipboardWatchable, copyText, watchClipboard } from "../net/clipboard.js";
+import { checkOnline, isOnline, onNetChange, getRadio, currentRadio, radioLabel, onRadioChange, meshAvailable, meshRoom, meshFindMatch } from "../net/mesh-play.js";
+import { qrCanvas, openCamera, stopCamera, scanQr } from "./qr.js";
 import "../styles/play.css";
 
 // Codice di una stanza online: 6 caratteri (server di segnalazione) o 8 (Nostr), senza 0/O e 1/I.
@@ -669,6 +671,8 @@ function presenceLabel(f) {
  * Pagina dei duelli online. join: codice di una stanza in cui entrare subito (invito di un amico accettato);
  * tab: scheda da aprire ("match", "manual", "social"; valgono anche i nomi vecchi).
  */
+const kb = (n) => (n < 1024 ? `${n} B` : `${(n / 1024).toFixed(n < 10240 ? 1 : 0)} KB`);
+
 export function showOnline(app, { join = null, tab = null } = {}) {
   const decks = loadDecks();
   if (!decks.length) return alertModal("No Decks", "Create a Deck in the Deck Editor.");
@@ -690,6 +694,12 @@ export function showOnline(app, { join = null, tab = null } = {}) {
   let cancel = () => {};
 
   const getDeck = () => decks.find((d) => d.id === deck.value);
+  const dataVersion = db.manifest?.version ?? "?";
+
+  // Senza internet e con Offline Duel attivo in Settings: Find a Duel e le stanze passano dalla radio Meshtastic,
+  // i codici invito dalla rete locale (hotspot), anche come QR. Si decide da solo e cambia se torna la rete.
+  let meshMode = false;
+  const netNote = h("div.status-box.net-note", { hidden: true });
 
   // Dopo il collegamento WebRTC: accordo sul duello e avvio.
   const onConnected = async (link, host) => {
@@ -698,7 +708,8 @@ export function showOnline(app, { join = null, tab = null } = {}) {
     clearTimeout(inviteTimer);
     const mux = new LinkMux(link);
     const route = await link.routeInfo().catch(() => null);
-    const via = route?.local === "nostr" ? "through the Nostr relays (slower than P2P)" : route ? (route.local === "relay" || route.remote === "relay" ? "via TURN (relay)" : route.local === "host" && route.remote === "host" ? "over local network" : "direct P2P (STUN)") : "";
+    const viaMesh = route?.local === "mesh";
+    const via = viaMesh ? "through the Meshtastic radios" : route?.local === "nostr" ? "through the Nostr relays (slower than P2P)" : route ? (route.local === "relay" || route.remote === "relay" ? "via TURN (relay)" : route.local === "host" && route.remote === "host" ? "over local network" : "direct P2P (STUN)") : "";
     setStatus(`Connected ${via}${route?.rtt != null ? `, ping ${route.rtt} ms` : ""}. Agreeing on rules...`, "ok");
     // Matchmaking: il collegamento P2P si vede formarsi, poi la schermata lascia il posto al duello.
     if (mmScene) {
@@ -709,7 +720,8 @@ export function showOnline(app, { join = null, tab = null } = {}) {
       closeMmScene();
     }
     // Mazzo e regole restano quelli del primo accordo anche per le rivincite.
-    const match = { mux, host, deck: getDeck(), options: host ? opts.read() : undefined };
+    // Sulla mesh niente timer (ogni mossa impiega qualche secondo); senza internet niente classifica.
+    const match = { mux, host, deck: getDeck(), options: host ? (viaMesh ? { ...opts.read(), timer: "off" } : opts.read()) : undefined, offline: viaMesh || meshMode };
     // Mazzo non valido (es. oltre il massimo di carte): non si gioca. L'host lo controlla con le sue regole,
     // l'ospite senza banlist (quella dell'host la controlla l'host).
     const errors = validateDeck(match.deck, host && match.options.banlist ? banlistByName(match.options.banlist) : null, { allowUnofficial: host ? match.options.allowUnofficial : true, pointCap: host ? match.options.pointCap : undefined, noLimits: host ? match.options.noLimits : false });
@@ -718,12 +730,23 @@ export function showOnline(app, { join = null, tab = null } = {}) {
       link.close();
       return;
     }
+    // Mesh: il "hello" (mazzo, foto, carte personalizzate) può metterci minuti, si mostra quanto manca.
+    const onProgress = (e) => {
+      const p = e.detail;
+      const parts = [];
+      if (p.sending) parts.push(`sending ${kb(p.sendTotal - p.sending)} of ${kb(p.sendTotal)}`);
+      if (p.receiveTotal) parts.push(`receiving ${kb(p.receiving)} of ${kb(p.receiveTotal)}`);
+      if (parts.length) setStatus(`Connected through the Meshtastic radios: ${parts.join(" · ")} (Deck, profile picture and custom cards)…`, "ok");
+    };
+    if (viaMesh) link.addEventListener("progress", onProgress);
     try {
       await playMatch(app, match);
     } catch (err) {
       console.error(err);
       setStatus(err.message, "error");
       link.close();
+    } finally {
+      link.removeEventListener?.("progress", onProgress);
     }
   };
 
@@ -741,7 +764,17 @@ export function showOnline(app, { join = null, tab = null } = {}) {
     if (room === null && !checkDeck(getDeck(), opts.read())) return null;
     const nostr = room ? isNostrCode(room) : useNostr || forceNostr;
     let c;
-    if (nostr) {
+    if (meshMode) {
+      // senza internet: la stanza è annunciata (o cercata) sulla mesh con la radio
+      let r;
+      try {
+        r = await getRadio({ ask: true, onStatus: (t) => setStatus(t) });
+      } catch (e) {
+        setStatus(e.message, "error");
+        return null;
+      }
+      c = meshRoom(r, { room, name: settings.name, data: dataVersion, onStatus: (t) => setStatus(t) });
+    } else if (nostr) {
       setStatus("Preparing STUN/TURN...");
       const iceServers = await resolveIceServers();
       c = connectViaNostr({ room, iceServers, forceRelay: settings.forceRelay, onStatus: (t) => setStatus(t) });
@@ -754,7 +787,7 @@ export function showOnline(app, { join = null, tab = null } = {}) {
       ownCodes.add(code);
       if (await copyText(code)) {
         watcher?.seen(code);
-        setStatus(`Room ${code} created and copied to the clipboard: send it to your opponent and wait here.`, "ok");
+        setStatus(`Room ${code} created${meshMode ? " on the mesh" : ""} and copied to the clipboard: send it to your opponent and wait here.`, "ok");
       }
     });
     c.ready.then(({ link, host }) => onConnected(link, host)).catch((e) => setStatus(e.message, "error"));
@@ -795,15 +828,74 @@ export function showOnline(app, { join = null, tab = null } = {}) {
     return ok ? `Your ${what} code was copied to the clipboard: send it to the other player.` : `Copy your ${what} code with the button below and send it to the other player.`;
   };
 
+  // Senza internet (hotspot, rete locale): i codici anche come QR, quelli dell'altro si leggono con la fotocamera.
+  // La fotocamera si apre prima della connessione: così il browser usa gli indirizzi locali veri (senza, Chrome li
+  // nasconde dietro nomi .local che su alcuni hotspot non si risolvono).
+  const inviteQr = h("div.qr-slot");
+  const answerQr = h("div.qr-slot");
+  const hostScan = h("div.qr-slot");
+  const guestScan = h("div.qr-slot");
+  let camStream = null;
+  let stopScanQr = () => {};
+  const camOff = () => {
+    stopScanQr();
+    stopScanQr = () => {};
+    stopCamera(camStream);
+    camStream = null;
+    hostScan.replaceChildren();
+    guestScan.replaceChildren();
+  };
+  const camOn = async () => {
+    try {
+      camStream ??= await openCamera();
+      return camStream;
+    } catch {
+      return null;
+    }
+  };
+  const scanInto = (slot, stream, want, onCode) => {
+    const video = h("video.qr-video", { autoplay: true, muted: true, playsInline: true });
+    let busy = false;
+    stopScanQr();
+    stopScanQr = scanQr(video, stream, async (text) => {
+      if (busy) return;
+      busy = true;
+      if ((await codeKind(text)) === want) await onCode(text);
+      busy = false;
+    });
+    slot.replaceChildren(h("p.muted.small", want === "answer" ? "Or scan the response on the other player's screen:" : "Scan the invite on the host's screen:"), video);
+  };
+  const scanInviteBtn = h("button.btn", {
+    hidden: true,
+    onclick: async () => {
+      const s = await camOn();
+      if (!s) return setStatus("Camera not available: paste the invite code instead.", "error");
+      scanInto(guestScan, s, "offer", async (text) => {
+        inviteIn.value = text;
+        await guestRespond();
+      });
+    },
+  }, icon("qr_code_scanner"), " Scan invite QR");
+
   const hostGenerate = async () => {
     if (!checkDeck(getDeck(), opts.read())) return;
     hostLink?.close();
-    setStatus("Gathering ICE candidates (STUN/TURN)...");
+    inviteQr.replaceChildren();
+    const local = meshMode;
+    setStatus(local ? "Creating the invite for the local network…" : "Gathering ICE candidates (STUN/TURN)...");
     try {
-      const { link, code } = await createInvite();
+      const cam = local ? await camOn() : null;
+      const { link, code } = await createInvite({ offline: local });
       hostLink = link;
       inviteOut.value = code;
       answerIn.value = "";
+      if (local) {
+        inviteQr.replaceChildren(h("p.muted.small", "Let the other player scan this invite (same hotspot or Wi-Fi):"), qrCanvas(code));
+        if (cam) scanInto(hostScan, cam, "answer", async (text) => {
+          answerIn.value = text;
+          await hostConnect();
+        });
+      }
       const msg = await autoCopy(code, "invite");
       setStatus(`${msg}\n${watcher ? "When you copy their response code, it will be pasted here automatically." : "Then paste their response below and press Connect."}`, "ok");
       waitOpen(link, 10 * 60 * 1000).then(() => onConnected(link, true)).catch((e) => hostLink === link && resetHost(e.message));
@@ -818,6 +910,7 @@ export function showOnline(app, { join = null, tab = null } = {}) {
     if (hostLink.pc.signalingState === "stable") return setStatus("Already connecting with this invite: wait a few seconds.");
     try {
       await completeInvite(hostLink, answerIn.value);
+      camOff();
       setStatus("Connecting...");
     } catch (e) {
       setStatus("Invalid response code: " + e.message, "error");
@@ -828,9 +921,15 @@ export function showOnline(app, { join = null, tab = null } = {}) {
     setStatus("Preparing response...");
     try {
       const invite = inviteIn.value.trim();
-      const { link, code } = await acceptInvite(invite);
+      const local = meshMode;
+      if (local) await camOn();
+      const { link, code } = await acceptInvite(invite, { offline: local });
       usedInvite = invite;
       answerOut.value = code;
+      if (local) {
+        camOff();
+        answerQr.replaceChildren(h("p.muted.small", "Let the host scan your response:"), qrCanvas(code));
+      }
       const msg = await autoCopy(code, "response");
       setStatus(`${msg}\nThen wait for the host to connect.`, "ok");
       waitOpen(link, 10 * 60 * 1000).then(() => onConnected(link, false)).catch((e) => setStatus(`${e.message}\nAsk the host for a new invite code and generate a new response.\n${FAILED_HINT}`, "error"));
@@ -1005,6 +1104,31 @@ export function showOnline(app, { join = null, tab = null } = {}) {
     withdrawInvite();
     cancel();
     const rules = rulesNow();
+    if (meshMode) {
+      // senza internet: si cerca sulla mesh, fra le radio vicine con le stesse regole
+      let r;
+      try {
+        r = await getRadio({ ask: true, onStatus: (t) => (mmStatus.textContent = t) });
+      } catch (e) {
+        mmStatus.textContent = e.message;
+        return;
+      }
+      if (search) return;
+      search = meshFindMatch(r, {
+        queue: await queueOf({ ...rules, ranked: false }, dataVersion),
+        name: settings.name,
+        data: dataVersion,
+        onStatus: (t) => (mmStatus.textContent = t),
+        onMatch: ({ link, host, opponent }) => {
+          search = null;
+          drawMmButton();
+          mmStatus.textContent = `Matched with ${opponent.name} (${opponent.id})!`;
+          onConnected(link, host);
+        },
+      });
+      drawMmButton();
+      return;
+    }
     mmStatus.textContent = "Joining the queue…";
     await openMmScene(rules);
     let lastRelay = null;
@@ -1253,15 +1377,20 @@ export function showOnline(app, { join = null, tab = null } = {}) {
           h("h3", "1. You host"),
           h("button.btn.primary", { onclick: hostGenerate }, "Generate invite code"),
           inviteOut,
+          inviteQr,
           h("button.btn", { onclick: () => copy(inviteOut) }, "Copy invite"),
           answerIn,
+          hostScan,
           h("button.btn.primary", { onclick: hostConnect }, "Connect")
         ),
         h("div.card-box",
           h("h3", "2. You're invited"),
+          scanInviteBtn,
+          guestScan,
           inviteIn,
           h("button.btn.primary", { onclick: guestRespond }, "Generate response"),
           answerOut,
+          answerQr,
           h("button.btn", { onclick: () => copy(answerOut) }, "Copy response")
         )
       )
@@ -1299,7 +1428,7 @@ export function showOnline(app, { join = null, tab = null } = {}) {
   root.append(
     h(
       "div.page.online",
-      h("div.page-head", h("button.btn.ghost.round.page-back", { title: "Menu (right-click)", onclick: () => { stopSearch(); stopSeeks?.(); withdrawInvite(); cancel(); stopWatch(); hostLink?.close(); app.home("duel"); } }, icon("chevron_left")), h("h1", "Constructed")),
+      h("div.page-head", h("button.btn.ghost.round.page-back", { title: "Menu (right-click)", onclick: () => { hostLink?.close(); app.home("duel"); } }, icon("chevron_left")), h("h1", "Constructed")),
       h("div.online-grid",
         h("div.card-box",
           h("h3", "Your Profile"),
@@ -1312,11 +1441,37 @@ export function showOnline(app, { join = null, tab = null } = {}) {
           opts.el,
           h("p.muted.small", `Data: ${db.manifest?.version ?? "?"} · Both players must have the same data version.`)
         ),
-        h("div", tabBar, paneHost, status)
+        h("div", netNote, tabBar, paneHost, status)
       )
     )
   );
+  /** Rete cambiata (o radio collegata/scollegata): modalità online o mesh e riquadro che lo dice. */
+  const applyNet = (online) => {
+    const mesh = !!settings.offlineDuel && !online;
+    if (mesh !== meshMode && search) stopSearch(mesh ? "No internet: press Find a Duel to search on the mesh." : "Back online: press Find a Duel to search online.");
+    meshMode = mesh;
+    scanInviteBtn.hidden = !mesh;
+    netNote.hidden = !mesh;
+    if (!mesh) return;
+    const r = currentRadio();
+    netNote.className = "status-box net-note ok";
+    netNote.replaceChildren(
+      h("b", "No internet: "),
+      meshAvailable()
+        ? `Find a Duel and Rooms go through your Meshtastic ${r ? radioLabel(r) : "radio (it is connected when you start)"}; invite codes work on the same hotspot or Wi-Fi, also as QR codes.`
+        : "this browser cannot use a Meshtastic radio (use Chrome or Edge); invite codes work on the same hotspot or Wi-Fi, also as QR codes.",
+      !r && meshAvailable()
+        ? h("button.btn.small", { onclick: () => getRadio({ ask: true, onStatus: (t) => setStatus(t) }).then(() => setStatus("Radio ready.", "ok"), (e) => setStatus(e.message, "error")) }, icon("settings_input_antenna"), " Connect radio")
+        : null);
+  };
+  const offNet = onNetChange(applyNet);
+  const offRadio = onRadioChange(() => applyNet(isOnline()));
+  applyNet(isOnline());
+  if (settings.offlineDuel) checkOnline().then(applyNet, () => {});
   app.onLeave = () => {
+    offNet();
+    offRadio();
+    camOff();
     stopSearch();
     stopSeeks?.();
     withdrawInvite();
