@@ -121,7 +121,12 @@ html.mobile .page-head { gap: 10px; padding-bottom: 8px; flex-wrap: wrap; }
 html.mobile .page-head h1 { font-size: 22px; }
 html.mobile .page-back { width: 38px; height: 38px; font-size: 19px; }
 html.mobile .online-grid, html.mobile .hdpc-grid, html.mobile .combo-setup, html.mobile .card-box.sheet-head,
-html.mobile .card-box.hdpc-setup { grid-template-columns: minmax(0, 1fr); }
+html.mobile .card-box.hdpc-setup, html.mobile .tool-grid { grid-template-columns: minmax(0, 1fr); }
+html.mobile .page.tools { padding: 12px; }
+html.mobile .tool-matrix-card { width: 150px; }
+html.mobile .tool-matrix-card small { display: none; }
+html.mobile .tool-target-card { width: 72px; }
+html.mobile .tool-deck-chips { max-height: 200px; }
 html.mobile .row-group, html.mobile .draft-formats, html.mobile .draft-bundles, html.mobile .draft-runs,
 html.mobile .ol-body, html.mobile .used-cards, html.mobile .combo-how-points { grid-template-columns: minmax(0, 1fr); }
 html.mobile .combo-start-grid, html.mobile .combo-start-grid.two { grid-template-columns: minmax(0, 1fr); }

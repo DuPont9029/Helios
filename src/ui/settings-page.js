@@ -999,6 +999,13 @@ export function showSettings(app) {
           iceOut
         ),
         profileSection(field, area),
+        h(
+          "section.card-box",
+          h("h3", "Card Tools (meta)"),
+          h("p.muted.small", `The meta of the week (yugiohmeta.com) comes with the site's data${db.meta?.built ? `, updated ${new Date(db.meta.built).toLocaleDateString("en-US")}` : ""}. To reload it from the browser, Card Tools goes through a CORS proxy: e.g. a free key from cors.lol.`),
+          field("CORS proxy", text("corsProxy", { placeholder: "https://api.cors.lol/?url={url}" }), "{url} = the yugiohmeta address. Empty = only the meta that comes with the site."),
+          field("Proxy key", text("corsProxyKey", { type: "password", autocomplete: "off" }), "Private key of the proxy, sent as the X-API-Key header. Stored only in this browser.")
+        ),
         h("section.card-box", h("h3", "AI (custom cards)"), h("p.muted.small", "With an AI key, the custom card editor can generate cards from a description: data, text and Lua script."), ...aiKeyFields(field)),
         h(
           "section.card-box",

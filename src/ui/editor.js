@@ -346,9 +346,10 @@ export function openDecklistEditor(list, { title = "Decklist" } = {}) {
  * trascinando si riordina. main/extra/side: le carte disponibili; picked: quelle già scelte.
  * block: si vedono tutte le copie ma una carta si sposta sempre insieme alle sue copie e le parti restano
  * nell'ordine del deck builder (es. i gruppi dell'HDPC, dove conta la carta e non la singola copia).
+ * allowExtra: si possono scegliere anche le carte dell'Extra Deck (es. i mostri da prendere con Super Polymerization).
  * Restituisce le carte scelte (in ordine) o null (annullato).
  */
-export function openDeckPicker({ main, extra = [], side = [], picked = [], title, label, max = 10, hint = "", block = false }) {
+export function openDeckPicker({ main, extra = [], side = [], picked = [], title, label, max = 10, hint = "", block = false, allowExtra = false }) {
   return new Promise((resolve) => {
     const layer = h("div.side-editor-layer");
     document.body.append(layer);
@@ -364,13 +365,15 @@ export function openDeckPicker({ main, extra = [], side = [], picked = [], title
     // Le carte scelte non sono più tra quelle disponibili: si tolgono dal Main Deck (o dal Side).
     const rest = [...main];
     const restSide = [...side];
+    const restExtra = [...extra];
     for (const code of picked) {
       const i = rest.indexOf(code);
       if (i >= 0) rest.splice(i, 1);
+      else if (allowExtra && restExtra.indexOf(code) >= 0) restExtra.splice(restExtra.indexOf(code), 1);
       else if (restSide.indexOf(code) >= 0) restSide.splice(restSide.indexOf(code), 1);
     }
-    const deck = { id: "combo-pick", name: title, main: sortDeckPart(rest), extra: sortDeckPart(extra), side: sortDeckPart(restSide), hand: block ? sortDeckPart(picked) : [...picked] };
-    showEditor(host, { embed: { deck, title, onDone: finish, pick: { label, max, hint, block, side: [...side] } } });
+    const deck = { id: "combo-pick", name: title, main: sortDeckPart(rest), extra: sortDeckPart(restExtra), side: sortDeckPart(restSide), hand: block ? sortDeckPart(picked) : [...picked] };
+    showEditor(host, { embed: { deck, title, onDone: finish, pick: { label, max, hint, block, allowExtra, side: [...side] } } });
   });
 }
 
@@ -952,6 +955,11 @@ export function showEditor(app, { side = null, embed = null } = {}) {
       }],
       ["Clear", async () => { if (await confirmModal("Clear the deck?", deck.name, "Clear", "Cancel", { danger: true })) change(() => { deck.main = []; deck.extra = []; deck.side = []; }); }],
       ["Manage decks…", manageDecks],
+      // Card Tools: le restrizioni delle carte del mazzo e le carte che bloccano (ui/card-tools/restrictions.js)
+      ["Restrictions…", async () => {
+        const { restrictionsView } = await import("./card-tools/restrictions.js");
+        openModal({ title: `Restrictions · ${deck.name}`, className: "tool-modal", body: [restrictionsView(cloneDeck(deck))], actions: [{ label: "Close", primary: true, value: true }] });
+      }],
     ]),
     menu("Import ▾", [
       ["From clipboard (Omega, YDK, ydke://)", async () => importHere(await importDeck("clipboard"))],
@@ -1073,7 +1081,7 @@ export function showEditor(app, { side = null, embed = null } = {}) {
   const pickHelp = pick && h(
     "aside.search-panel.side-help",
     h("h3", pick.label),
-    h("p", `Click a card to put it in the ${pick.label.toLowerCase()} (at most ${pick.max}); click it there to put it back. Extra Deck cards cannot be in the hand.`),
+    h("p", `Click a card to put it in the ${pick.label.toLowerCase()} (at most ${pick.max}); click it there to put it back.${pick.allowExtra ? "" : " Extra Deck cards cannot be in the hand."}`),
     pick.block ? h("p.muted.small", "All the copies of a card move together; the cards stay in the Deck Builder order.") : null,
     pick.hint ? h("p.muted.small", pick.hint) : null,
     h("p.muted.small", `${pick.block ? "" : "Drag the cards to reorder them. "}Ctrl+Z undo, Reset goes back to the cards chosen before.`)
@@ -1279,7 +1287,7 @@ export function showEditor(app, { side = null, embed = null } = {}) {
       });
     }
     if (to === "hand") {
-      if (isExtraDeckCard(getCard(code))) return toast("Extra Deck cards cannot be in the hand", { kind: "error" });
+      if (!pick.allowExtra && isExtraDeckCard(getCard(code))) return toast("Extra Deck cards cannot be in the hand", { kind: "error" });
       const adding = pick.block ? deck[from].filter((x) => x === code).length : 1;
       if (deck.hand.length + adding > pick.max) return toast(`At most ${pick.max} cards`, { kind: "error" });
     }

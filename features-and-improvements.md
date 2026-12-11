@@ -51,6 +51,13 @@ Tre sezioni:
 - [ ] **Colore e copertina della deck box**: pulsante con la tavolozza su ogni mazzo dell'elenco (e Deck → Deck box nell'editor) per scegliere la carta di copertina e il colore (11 proposti, automatico o libero).
 - [ ] **Colori dei Base decks**: Radiant Typhoon indaco, Labrynth cremisi, Centur-ion bianco, Melorbious viola, Blue-Eyes oro (anche le copie già salvate).
 
+### Card Tools
+- [ ] **How to get any card**: Training → Card Tools. Scelta una carta, le carte che la aggiungono alla mano, la Evocano, la mandano al GY o la posizionano prendendola dal Deck o dall'Extra Deck, lette dal testo inglese (src/data/card-text.js), divise in: per nome o archetipo, per statistiche, condizionali, generiche. Filtri per azione, citazione dell'effetto, "See as a decklist" nel deck builder, filtro facoltativo sulle carte di un mazzo.
+- [ ] **Super Polymerization**: contro i mazzi scelti (di default i 10 più giocati del meta della settimana) i mostri Fusion con Materiali generici, letti solo dal testo, che si Evocano coi loro mostri: matrice mostro Fusion × mazzo, clic su una cella per vedere i Materiali nel mazzo. Per ogni mazzo si scelgono i mostri da prendere (deck picker con l'Extra Deck); opzione "Also count my own monsters".
+- [ ] **Deck Restrictions**: le restrizioni del mazzo ("you cannot Special Summon, except …", Extra Deck, Normal Summon, attivazioni, ricerche, Battle Phase), con durata, carte del mazzo bloccate e percentuale; prima quelle che durano tutto il Duel. Anche nel deck builder: Deck ▾ → Restrictions….
+- [ ] **Which hand trap / Which Dominus**: per 16 hand trap la probabilità di trovare un bersaglio nella mano iniziale di ogni mazzo (5 o 6 carte), +N carte dell'Extra Deck, le più generiche e i mazzi più esposti; clic su una cella per vedere i bersagli. Scheda Which Dominus: per i 4 Dominus i mostri del proprio mazzo bloccati, la probabilità di averne uno in mano con la Dominus, le coppie.
+- [ ] **Meta della settimana**: i mazzi da yugiohmeta.com (TCG e OCG, i 20 più giocati) scaricati dalla GitHub Action in data/meta.json (npm run meta); "Reload" li riscarica dal browser attraverso un proxy CORS impostabile in Settings → Card Tools (con chiave privata, header X-API-Key).
+
 ### Cube editor
 - [ ] **Bundle e carte più grandi**: bundle e carte più grossi sullo schermo.
 - [ ] **Immagini tenute in memoria**: le immagini delle carte non si ricaricano di continuo, restano caricate per la sessione.

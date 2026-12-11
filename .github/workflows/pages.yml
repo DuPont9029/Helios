@@ -70,6 +70,10 @@ jobs:
 
       - run: npm run data
 
+      # Meta della settimana da yugiohmeta.com (Card Tools): se il sito non risponde il build continua.
+      - run: npm run meta
+        continue-on-error: true
+
       # Il TURN predefinito (Worker di Cloudflare) si configura in .env.production, letto da Vite.
       - run: npm run build
 

@@ -12,6 +12,7 @@ export const db = {
   banlists: [],
   starters: [],
   manifest: null,
+  meta: null, // meta della settimana (scripts/build-meta.mjs), null se manca
 };
 
 export async function loadDatabase(onProgress = () => {}) {
@@ -42,6 +43,12 @@ export async function loadDatabase(onProgress = () => {}) {
     }
   } catch {
     /* dati senza popolarità (npm run data offline o API non raggiungibile) */
+  }
+  // Meta della settimana per Card Tools (facoltativo: senza il file gli strumenti usano solo i mazzi dell'utente).
+  try {
+    db.meta = await get("meta.json");
+  } catch {
+    db.meta = null;
   }
   db.strings = strings;
   db.banlists = banlists;
