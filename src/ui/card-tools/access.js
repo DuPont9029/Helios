@@ -1,11 +1,13 @@
 // How to get any card: le carte che aggiungono alla mano, Evocano, mandano al GY o posizionano una carta prendendola
 // dal Deck o dall'Extra Deck (src/data/card-access.js), divise per quanto sono dedicate.
 import { h, clear, icon } from "../dom.js";
-import { cardFace } from "../card.js";
+import { cardFace, miniCards } from "../card.js";
 import { openCardCollector, openDeckViewer } from "../editor.js";
 import { getCard, isExtraDeckCard } from "../../data/db.js";
 import { waysToGet, ACCESS_ACTIONS, ACCESS_GROUPS } from "../../data/card-access.js";
-import { toolPage, toolIndex, cardRow, deckList } from "./common.js";
+import { properSummon } from "../../data/proper-summon.js";
+import { toolPage, toolIndex, cardRow, deckList, formatBanlist } from "./common.js";
+import { cardLimit } from "../../deck/deck.js";
 
 const KEY = "ygoweb.tools.access";
 const PAGE = 24;
@@ -44,7 +46,11 @@ export function showCardAccess(app) {
     const idx = toolIndex();
     const deck = only[0];
     const set = deck ? new Set([...deck.main, ...deck.extra, ...deck.side]) : null;
-    const all = waysToGet(c, idx, { only: set });
+    // le carte Forbidden nella banlist del formato (Settings → Card Tools) non si possono giocare: fuori
+    const bl = formatBanlist();
+    const found = waysToGet(c, idx, { only: set });
+    const all = bl ? found.filter((w) => cardLimit(bl, w.card.code) > 0) : found;
+    const banned = new Set(found.filter((w) => !all.includes(w)).map((w) => w.card.code)).size;
     const ways = action === "all" ? all : all.filter((w) => w.action === action);
     filters.append(
       ...[["all", "All"], ...Object.entries(ACCESS_ACTIONS)].map(([k, label]) => {
@@ -60,6 +66,10 @@ export function showCardAccess(app) {
         },
       }, icon("view_module"), " See as a decklist") : ""
     );
+    // Con un mazzo, per i mostri dell'Extra Deck: si possono Evocare nel modo normale con i mostri del mazzo?
+    const proper = deck && isExtraDeckCard(c) ? properSummon(c, deck, idx, getCard) : null;
+    if (proper) results.append(properBox(c, deck, proper));
+    if (banned) results.append(h("p.muted.small", `${banned} Forbidden card${banned > 1 ? "s" : ""} in ${bl.name} not shown.`));
     if (!ways.length) results.append(h("p.muted", deck ? `No card of ${deck.name} can get ${c.name} from the Deck.` : `No card gets ${c.name} from the Deck.`));
     for (const [g, title, help] of ACCESS_GROUPS) {
       const list = ways.filter((w) => w.group === g);
@@ -76,6 +86,25 @@ export function showCardAccess(app) {
   }
 
   const decks = deckList({ decks: only, max: 1, title: "Only the cards of a deck (optional)", onChange: () => paint() });
-  toolPage(app, "How to get any card", "Searchers, Summoners and senders of a card, read from the card texts", h("div.tool-grid", h("div.tool-col", pickBox, decks.el), h("div.tool-col.wide", filters, results)));
+  toolPage(app, "Get any card", "Searchers, Summoners and senders of a card, read from the card texts", h("div.tool-grid", h("div.tool-col", pickBox, decks.el), h("div.tool-col.wide", filters, results)));
   paint();
+}
+
+/** Riquadro "Synchro Summon con questo mazzo": possibile (con i Materiali trovati), non possibile (perché), da leggere. */
+function properBox(c, deck, r) {
+  const head = { yes: `${r.kind} Summon: possible with ${deck.name}`, no: `${r.kind} Summon: not possible with ${deck.name}`, read: `${r.kind} Summon: read the card` }[r.status];
+  const mats = [...r.materials, ...(r.via ? [r.via] : [])];
+  return h(`section.card-box.tool-proper.${r.status}`,
+    h("div.tool-group-head", icon(r.status === "yes" ? "check_circle" : r.status === "no" ? "cancel" : "help"), h("h3", head)),
+    h("p.muted.small", `Materials: ${r.line}`),
+    r.status === "yes"
+      ? h("div.tool-locked",
+          h("small.muted", r.contact ? "For example (Contact Fusion): " : "For example: "),
+          miniCards(r.materials),
+          r.via ? h("small.muted", " with ") : "",
+          r.via ? miniCards([r.via]) : "",
+          h("button.btn.small.ghost", {
+            onclick: () => openDeckViewer({ main: deck.main, extra: deck.extra, side: deck.side, title: `${c.name} with ${deck.name}`, subtitle: r.line, marks: new Map(mats.map((x) => [x, { kind: "used", count: mats.filter((y) => y === x).length }])), legend: `Outlined: Materials${r.via ? " and the card that Fusion Summons it" : ""} found in the deck. Only the monsters of the deck are checked, not how you get them on the field.` }),
+          }, icon("visibility"), " In the deck"))
+      : h("p.small", r.reason));
 }

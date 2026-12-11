@@ -8,6 +8,7 @@
     "postinstall": "node scripts/fetch-ocgcore.mjs",
     "data": "node scripts/build-data.mjs",
     "meta": "node scripts/build-meta.mjs",
+    "restrictions": "node scripts/build-restrictions.mjs",
     "dev": "vite",
     "build": "vite build",
     "standalone": "node scripts/build-standalone.mjs",

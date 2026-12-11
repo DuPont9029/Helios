@@ -27,6 +27,7 @@ import { showCardAccess } from "./ui/card-tools/access.js";
 import { showSuperPoly } from "./ui/card-tools/super-poly.js";
 import { showRestrictions } from "./ui/card-tools/restrictions.js";
 import { showHandTraps } from "./ui/card-tools/hand-traps.js";
+import { CARD_TOOLS } from "./data/features.js";
 import { showHdpc } from "./ui/hdpc.js";
 import { showDraft } from "./ui/draft-editor.js";
 import { loadFormats } from "./draft/format.js";
@@ -182,15 +183,15 @@ function home(section = null) {
         item("Trainer", "Write, record and practice your combos, play around hand traps", () => showComboTrainer(app)),
         item("Vs CPU", "Test your decks", () => showLocalSetup(app, { vsCpu: true })),
         item("HDPC", "Hypergeometric Distribution Probability Calculator: odds of opening your cards", () => showHdpc(app)),
-        h("button.menu-item", { onclick: () => home("tools") }, h("span.menu-title", "Card Tools"), h("span.menu-sub", "How to get any card · Super Polymerization · Deck restrictions · Hand traps"))
+        CARD_TOOLS ? h("button.menu-item", { onclick: () => home("tools") }, h("span.menu-title", "Card Tools"), h("span.menu-sub", "Get any card · Super Poly · Deck restrictions · Hand traps")) : null
       )
-    : section === "tools"
+    : section === "tools" && CARD_TOOLS
     ? h(
         "nav.menu",
         back("training"),
         h("div.menu-section", "Card Tools"),
-        item("How to get any card", "Every card that searches, Summons or sends a card from the Deck", () => showCardAccess(app)),
-        item("Super Polymerization", "Fusion Monsters you can make with the opponent's monsters", () => showSuperPoly(app)),
+        item("Get any card", "Every card that searches, Summons or sends a card from the Deck", () => showCardAccess(app)),
+        item("Super Poly", "Fusion Monsters you can make with the opponent's monsters", () => showSuperPoly(app)),
         item("Deck Restrictions", "Which cards of your deck lock you out", () => showRestrictions(app)),
         item("Hand Traps", "Which hand trap against the meta, which Dominus for your deck", () => showHandTraps(app))
       )
@@ -198,7 +199,7 @@ function home(section = null) {
         "nav.menu",
         h("button.menu-item", { onclick: () => home("duel") }, h("span.menu-title", "Online Duel"), h("span.menu-sub", "Constructed · Limited · Replays")),
         item("Deck", `${loadDecks().length} decks · ${db.cards.size.toLocaleString("en-US")} cards`, () => showDeckList(app)),
-        h("button.menu-item", { onclick: () => home("training") }, h("span.menu-title", "Training"), h("span.menu-sub", "Test Duel · Trainer · Vs CPU · HDPC · Card Tools")),
+        h("button.menu-item", { onclick: () => home("training") }, h("span.menu-title", "Training"), h("span.menu-sub", `Test Duel · Trainer · Vs CPU · HDPC${CARD_TOOLS ? " · Card Tools" : ""}`)),
         item("Settings", "Name, network, graphics", () => showSettings(app))
       );
   root.append(

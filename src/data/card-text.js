@@ -224,7 +224,7 @@ export function parseReq(phrase, idx, self = null) {
   cut(/\bSpells?(?: Cards?)?\b/gi, () => (r.kind ??= "spell"));
   cut(/\bTraps?(?: Cards?)?\b/gi, () => (r.kind ??= "trap"));
   // Tipi di carta dei mostri: "non-Effect", "non-Tuner", "Fusion, Synchro, Xyz, or Link Monster"
-  cut(/\bnon-(Effect|Tuner|Ritual|Fusion|Synchro|Xyz|Link|Pendulum|Normal|Token)\b/gi, (_, t) => {
+  cut(/\bnon-(Effect|Tuner|Ritual|Fusion|Synchro|Xyz|Link|Pendulum|Normal|Token)s?\b/gi, (_, t) => {
     const e = MTYPES.find(([n]) => n.toLowerCase() === t.toLowerCase());
     if (e) r.notTypes |= e[1];
     if (/token/i.test(t)) r.notTypes |= TYPE.TOKEN;
@@ -400,6 +400,20 @@ export function fusionMaterials(c, idx) {
     res.onField = false;
     res.reason = "Materials outside the field";
   }
+  const m = materialTerms(c, idx);
+  Object.assign(res, { terms: m.terms, same: m.same, different: m.different, readable: m.readable });
+  if (m.terms.some((t) => t.req && isNamed(t.req))) res.generic = false;
+  return res;
+}
+
+/**
+ * Materiali di un mostro dell'Extra Deck letti dalla prima riga ("1 Tuner + 1+ non-Tuner monsters",
+ * "2 Level 4 monsters", ""Elemental HERO Avian" + "Elemental HERO Burstinatrix""): { line, terms: [{ count, plus, req,
+ * text }], same, different, readable }. same/different: vincoli tra i Materiali ("with the same Attribute").
+ */
+export function materialTerms(c, idx) {
+  const first = cardText(c).main.split("\n")[0].trim();
+  const res = { line: first, terms: [], same: [], different: [], readable: true };
   let line = first;
   // vincoli tra i materiali: "with the same Attribute but different Types", "with different names"
   const grab = (word) => (word.match(/Attribute/i) ? "attribute" : word.match(/Type/i) ? "race" : word.match(/Level/i) ? "level" : word.match(/name/i) ? "name" : null);
@@ -415,15 +429,21 @@ export function fusionMaterials(c, idx) {
   line = line.replace(/,?\s*except Tokens?/gi, "").replace(/\s+on the field\b/gi, "");
   res.same = res.same.filter(Boolean);
   res.different = res.different.filter(Boolean);
+  // "2+ monsters, including a DARK monster": un termine per quello richiesto, il resto mostri qualunque
+  const inc = line.match(/^(\d+)(\+)?\s+(?:monsters?|Effect Monsters?)\s*,?\s+including (?:a|an|1) (.+)$/i);
+  if (inc) {
+    const rest = +inc[1] - 1;
+    line = `1 ${inc[3]}${rest > 0 || inc[2] ? ` + ${Math.max(rest, 1)}${inc[2] ? "+" : ""} monsters` : ""}`;
+    if (!rest && inc[2]) line = line.replace(/\+ 1\+ monsters$/, "+ 0+ monsters");
+  }
   for (const raw of line.split(/\s+\+\s+/)) {
-    const m = raw.trim().match(/^(\d+)(\+)?\s+(.+)$/);
+    const m = raw.trim().match(/^(\d+)(\+)?\s+(.+)$/) ?? (/^"[^"]+"$/.test(raw.trim()) ? [raw, "1", "", raw.trim()] : null);
     if (!m) {
       res.readable = false;
       res.terms.push({ count: 1, plus: false, req: null, text: raw.trim() });
       continue;
     }
     const req = parseReq(m[3], idx);
-    if (isNamed(req)) res.generic = false;
     if (req.conditional) res.readable = false;
     res.terms.push({ count: +m[1], plus: !!m[2], req, text: raw.trim() });
   }
@@ -438,15 +458,19 @@ const DURATION = [
   [/\buntil the end of (?:your|the) next turn\b|\buntil your next turn\b/i, "next", "Until the next turn"],
   [/\bthe turn you (?:activate|use|Special Summon|Normal Summon)\b|\bthe turn (?:this card|it) is\b|\bduring the turn you\b/i, "turn", "Whole turn (also before the activation)"],
   [/\bfor the rest of (?:this|the) turn\b|\buntil the end of (?:this|the) turn\b/i, "rest", "Rest of the turn"],
-  [/\bwhile (?:this card|you control|it) is\b|\bas long as\b|\bwhile you control\b|\bwhile this card\b/i, "play", "While the card is in play"],
+  [/\bwhile (?:this card|you control|it) is\b|\bas long as\b|\bwhile you control\b|\bwhile this (?:card|[\w ]+ monster) is\b/i, "play", "While the card applies"],
 ];
 
 /**
  * Restrizioni che una carta mette a chi la gioca: [{ what, from, scope, invert, duration, durationLabel, text,
- * readable, dominus }]. what: "special" | "extra" | "normal" | "activate" | "search" | "battle" | "attack".
+ * readable, dominus, both }]. what: "special" | "extra" | "normal" | "summon" | "pendulum" | "kind" (Fusion/Synchro/…, in
+ * kind) | "count" | "activate" | "search" | "battle" | "attack" | "direct" | "set" | "other" (da leggere sulla carta).
  * scope: requisito delle carte permesse ("except …"), o con invert quello delle carte bloccate ("the effects of LIGHT
  * monsters"). Restano fuori i limiti di una volta per turno e i blocchi su un solo nome di carta.
  */
+/** Versione del parser delle restrizioni: un data/restrictions.json fatto con un'altra versione si ignora. */
+export const RESTRICTIONS_VERSION = 2;
+
 export function restrictions(c, idx) {
   const out = [];
   const text = cardText(c);
@@ -454,13 +478,94 @@ export function restrictions(c, idx) {
   for (const s of sentences(all)) {
     const parts = s.split(/(?=\b(?:also|and),?\s+(?:for the rest of|you cannot|until)\b)|(?<=;)\s*/i);
     for (const part0 of parts) {
-      const part = part0.trim();
-      if (!/\byou cannot\b|\byou can only (?:Special Summon|attack|activate)\b/i.test(part)) continue;
-      if (/\byou cannot (?:activate|use) (?:the effects? of )?(?:cards?|monsters?|Spells?|Traps?) (?:with that name|with the same name)\b|\bthis card cannot\b/i.test(part)) continue;
+      // "neither player can …" vale come "you cannot …" per entrambi i giocatori
+      const both = /\bneither player can\b|\beither player's\b|\bboth players?\b/i.test(part0);
+      const part = part0.trim().replace(/\bneither player can\b/gi, "you cannot");
+      // forme passive: "cards cannot be added from either player's Main Deck to the hand" (Droll & Lock Bird),
+      // "your monsters cannot attack directly" (S:P Little Knight)
+      const searchLock = /\bcards? cannot be added from (?:either player's|your|the) (?:Main )?Deck to the hand\b|\byou cannot add cards from the (?:Main )?Deck to their hand\b/i.test(part);
+      const directLock = /\byour monsters cannot attack directly\b/i.test(part);
+      // "Other monsters you control cannot declare an attack", "Your monsters cannot attack the turn you activate…"
+      const attackLock = !directLock && /\b(?:other |your |non-[\w-]+ )?monsters(?: you control)? cannot (?:declare an )?attack\b|\byou can only (?:declare (?:an )?attacks?|attack) with\b/i.test(part);
+      if (!searchLock && !directLock && !attackLock && !/\byou cannot\b|\byou can only (?:Special Summon|Normal Summon|attack|activate|declare|conduct)\b/i.test(part)) continue;
+      // non sono restrizioni: limiti sul solo nome della carta, condizioni ("If you cannot"), costi, protezioni
+      if (/\byou cannot (?:activate|use|apply|discard)\b[^.;]*?(?:with (?:that|the same) (?:original )?name|for the effect of "|of "[^"]+" in the same Chain)|\byou cannot (?:activate|use) "[^"]+"|\bthis card cannot\b|\bif you cannot\b|\bin response to\b|^\(?you cannot (?:activate|use) (?:this card|this effect|both of this card's effects|these effects)\b|\byou cannot (?:Special Summon|Normal Summon) (?:this card|it|that card|that monster)\b|\byou cannot activate (?:that|its|their|the equipped monster's|the effects? of (?:that|the equipped|those))\b|\byou cannot activate (?:that|those) (?:target|monster|card)s?'s\b/i.test(part)
+        && !/\byou cannot activate their effects\b/i.test(part)) continue;
       if (/"[^"]+" (?:once|per turn)|\bonce per turn\b|\bper turn\b(?!,)/i.test(part) && !/\byou cannot\b/i.test(part)) continue;
-      const dur = DURATION.find(([re]) => re.test(s)) ?? null;
-      const base = { text: s, duration: dur?.[1] ?? "turn", durationLabel: dur?.[2] ?? "This turn", readable: true, dominus: /^Dominus /.test(c.name) || /If you activated this card from your hand, you cannot activate/i.test(s) };
+      // senza durata scritta, un effetto continuo (senza ":" né ";") vale finché la carta resta applicata
+      const dur = DURATION.find(([re]) => re.test(s)) ?? (/[:;]/.test(s) || /\bthis turn\b/i.test(s) ? null : [null, "play", "While the card applies"]);
+      const base = { text: s, duration: dur?.[1] ?? "turn", durationLabel: dur?.[2] ?? "This turn", readable: true, both, dominus: /^Dominus /.test(c.name) || /If you activated this card from your hand, you cannot activate/i.test(s) };
       let m;
+      if (searchLock) {
+        out.push({ ...base, what: "search", invert: false, scope: null });
+        continue;
+      }
+      if (directLock) {
+        out.push({ ...base, what: "direct", invert: false, scope: null });
+        continue;
+      }
+      if (attackLock || /\byou cannot (?:declare (?:an )?)?attacks?\b/i.test(part)) {
+        const non = part.match(/\bnon-([\w-]+(?: Beast)?) monsters/i);
+        const only = part.match(/\byou can only (?:declare (?:an )?attacks?|attack) with (.+?)(?:,?\s+(?:for the rest|until|the turn|during|also|this turn)\b|[.;]|$)/i);
+        const ex = part.match(/,?\s*except (?:with |for )?(.+?)(?:,?\s+(?:for the rest|until|also|and if|then|while|this turn)\b|[.;]|$)/i);
+        const scope = non ? parseReq(`${non[1]} monster`, idx) : only ? parseReq(only[1], idx) : ex && !/^by\b/i.test(ex[1]) ? parseReq(ex[1], idx) : null;
+        out.push({ ...base, what: "attack", invert: false, scope, readable: true });
+        // "Non-Reptile monsters you control cannot attack, also you cannot activate their effects" (Viper's Grudge)
+        if (non && /\byou cannot activate their effects\b/i.test(s)) out.push({ ...base, what: "activate", target: "monster", invert: false, scope, readable: true });
+        continue;
+      }
+      // "you cannot Ritual Summon … except Machine monsters", "you cannot Xyz Summon" (blocca quel tipo di evocazione)
+      if ((m = part.match(/\byou cannot (Fusion|Synchro|Xyz|Link|Ritual|Tribute) Summon\b/i))) {
+        const ex = part.match(/,?\s*except (?:for )?(.+?)(?:,?\s+(?:for the rest|until|the turn|also|and if|then|while)\b|[.;]|$)/i);
+        const scope = ex && !/^by\b|^with\b/i.test(ex[1].trim()) ? parseReq(ex[1].replace(/[,\s]+$/, "").replace(/\s+monsters?\s*$/i, " monster"), idx) : null;
+        out.push({ ...base, what: "kind", kind: m[1][0].toUpperCase() + m[1].slice(1).toLowerCase(), invert: false, scope, readable: !scope || !scope.conditional });
+        continue;
+      }
+      // "You can only Special Summon once", "you can only Normal Summon/Set once": un limite di numero, non di carte
+      if ((m = part.match(/\byou can only (Special|Normal) Summon(?:\/Set)? (?:monsters? )?(from the Extra Deck )?(once|twice)\b/i))) {
+        out.push({ ...base, what: "count", kind: m[2] ? "Extra Deck Special" : m[1], times: m[3], invert: false, scope: null, readable: false });
+        continue;
+      }
+      // "For the rest of this turn, you can only Special Summon Level/Rank 3 or higher monsters" (Virtual World)
+      if ((m = part.match(/\byou can only Special Summon (?!(?:once|twice)\b)(.+?) monsters?(?! from)(?:,?\s+(?:for the rest|until|the turn|this turn|also|during)\b|[.;]|$)/i))) {
+        const scope = parseReq(`${m[1]} monster`, idx);
+        out.push({ ...base, what: "special", invert: false, scope, readable: !scope.conditional && !scope.unknown });
+        continue;
+      }
+      // "neither player can activate card effects in the GY" (Exosister Asophiel)
+      if (/\byou cannot activate (?:card |monster )?effects (?:of cards )?in the (?:GY|Graveyard)\b/i.test(part)) {
+        out.push({ ...base, what: "activate", target: "gy", invert: false, scope: null, readable: true });
+        continue;
+      }
+      // "you cannot activate any other Spell Cards this turn"
+      if ((m = part.match(/\byou cannot activate (?:any )?(?:other )?(Spell|Trap|Spell\/Trap)(?: Cards?|s)?\b/i))) {
+        out.push({ ...base, what: "activate", target: "st", stKind: m[1].toLowerCase(), invert: false, scope: null, readable: true });
+        continue;
+      }
+      if (/\byou cannot Set\b/i.test(part)) {
+        out.push({ ...base, what: "set", invert: false, scope: null, readable: false });
+        continue;
+      }
+      // "You cannot activate non-LIGHT monster effects", "the effects of non-Fiend monsters": solo X resta permesso
+      if ((m = part.match(/\byou cannot activate (?:the effects of )?non-([\w-]+(?: Beast)?) monsters?(?:'s?)?(?: effects?)?/i))) {
+        const scope = parseReq(`${m[1]} monster`, idx);
+        out.push({ ...base, what: "activate", target: "monster", invert: false, scope, readable: !scope.conditional });
+        continue;
+      }
+      // "you cannot Normal or Special Summon monsters" (Super Starslayer TY-PHON): nessuna evocazione
+      if (/\byou cannot Normal or Special Summon\b|\byou cannot Summon\b/i.test(part)) {
+        const ex = part.match(/,?\s*except (?:for )?(.+?)(?:,?\s+(?:for the rest|until|the turn|also|and if|then|while)\b|[.;]|$)/i);
+        const scope = ex && !/^by\b|^with\b/i.test(ex[1].trim()) ? parseReq(ex[1].replace(/[,\s]+$/, ""), idx) : null;
+        out.push({ ...base, what: "summon", invert: false, scope, readable: !scope || !scope.conditional });
+        continue;
+      }
+      // "You cannot Pendulum Summon, except LIGHT monsters" (Couplet the Melodious Songstress)
+      if (/\byou cannot Pendulum Summon\b/i.test(part)) {
+        const ex = part.match(/,?\s*except (?:for )?(.+?)(?:\s*\(|,?\s+(?:for the rest|until|the turn|also|and if|then|while)\b|[.;]|$)/i);
+        const scope = ex ? parseReq(ex[1].replace(/[,\s]+$/, "").replace(/\s+monsters?\s*$/i, " monster"), idx) : null;
+        out.push({ ...base, what: "pendulum", invert: false, scope, readable: !scope || !scope.conditional });
+        continue;
+      }
       // "you cannot activate the effects of LIGHT, EARTH, and WIND monsters" (Dominus e simili): blocca quelle
       if ((m = part.match(/\byou cannot activate (?:the )?effects of ([^.;]+?)(?:,?\s+(?:for|until|this|during)\b|[.;]|$)/i))) {
         const scope = parseReq(m[1].replace(/\bmonsters?\b/i, "monster"), idx);
@@ -493,14 +598,12 @@ export function restrictions(c, idx) {
         out.push({ ...base, what: "search", invert: false, scope: null, readable: true });
         continue;
       }
-      if (/\byou cannot conduct your Battle Phase\b|\byou cannot enter (?:the|your) Battle Phase\b/i.test(part)) {
+      if (/\byou cannot conduct (?:your|their) Battle Phase\b|\byou cannot enter (?:the|your) Battle Phase\b/i.test(part)) {
         out.push({ ...base, what: "battle", invert: false, scope: null, readable: true });
         continue;
       }
-      if (/\byou cannot (?:declare an )?attack\b/i.test(part)) {
-        const ex = part.match(/,?\s*except (?:with )?(.+?)(?:,?\s+(?:for the rest|until|also|and if|then|while)\b|[.;]|$)/i);
-        out.push({ ...base, what: "attack", invert: false, scope: ex ? parseReq(ex[1], idx) : null, readable: true });
-      }
+      // tutto il resto: una restrizione che c'è ma non si sa a quali carte applicare (da leggere sulla carta)
+      if (/\byou cannot\b/i.test(part) && !/\byou cannot be\b|\bcannot be (?:destroyed|targeted|banished|Tributed|negated)\b|\byou cannot (?:target|destroy|declare a name|pay|halve)\b|^\(|\byou cannot activate their effects\b/i.test(part)) out.push({ ...base, what: "other", invert: false, scope: null, readable: false });
     }
   }
   // stessa restrizione scritta due volte nella stessa carta: una sola

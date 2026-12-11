@@ -34,6 +34,30 @@ export function accessCache(idx) {
   return rows;
 }
 
+const KIND_TYPE = { Fusion: TYPE.FUSION, Synchro: TYPE.SYNCHRO, Xyz: TYPE.XYZ, Link: TYPE.LINK, Ritual: TYPE.RITUAL };
+
+/**
+ * L'evocazione a dell'effetto (testo text) può portare in campo target? Una Fusion/Synchro/Xyz/Link/Ritual Summon vale
+ * solo per un mostro di quel tipo (un Synchro non si Evoca per Fusione) e non per quelli che non si possono evocare così
+ * ("Cannot be Synchro Summoned", Contact Fusion). Una Special Summon semplice non va bene per i mostri che "Must be
+ * Synchro Summoned" (o non si possono Evocare Specialmente), a meno che l'effetto la tratti come quell'evocazione
+ * ("This is treated as a Synchro Summon") o ignori le condizioni di evocazione.
+ */
+export function summonOk(target, a, text, ignoring = false) {
+  const t = cardText(target).main;
+  const contact = /\bMust be Special Summoned (?:by|with|from|\()|\(You do not use\b/i.test(t);
+  const proper = (kind) => !!(target.type & KIND_TYPE[kind]) && !new RegExp(`\\bCannot be ${kind} Summoned\\b`, "i").test(t) && !contact;
+  if (a.summonKind && a.summonKind !== "Special") return proper(a.summonKind);
+  if (ignoring) return true;
+  const treated = text.match(/\btreated as an? (Fusion|Synchro|Xyz|Link|Ritual) Summon\b/i);
+  if (treated) {
+    const kind = treated[1][0].toUpperCase() + treated[1].slice(1).toLowerCase();
+    return proper(kind === "Xyz" ? "Xyz" : kind);
+  }
+  if (target.type & (TYPE.FUSION | TYPE.SYNCHRO | TYPE.XYZ | TYPE.LINK)) return !/\bMust (?:first )?be (?:\w+ )?Summoned\b|\bCannot be Special Summoned\b/i.test(t);
+  return !cannotSpecialFromDeck(target);
+}
+
 /**
  * Modi di prendere la carta target: [{ card, action, from: [...], group, text, phrase }], prima i più popolari.
  * only: Set di codici (es. le carte di un mazzo) per tenere solo quelle.
@@ -48,10 +72,7 @@ export function waysToGet(target, idx, { only = null } = {}) {
     // la zona giusta: le carte dell'Extra Deck stanno solo lì
     if (extraCard ? !a.from.has("extra") : !a.from.has("deck")) continue;
     if (!matchReq(target, a.req, mentionsOf)) continue;
-    if (a.action === "summon" && !ignoring) {
-      if (!extraCard && cannotSpecialFromDeck(target)) continue;
-      if (extraCard && a.summonKind === "Special" && /\bMust (?:first )?be (?:\w+ )?Summoned\b|\bCannot be Special Summoned\b/i.test(cardText(target).main)) continue;
-    }
+    if (a.action === "summon" && !summonOk(target, a, e.text, ignoring)) continue;
     if (a.action === "set" && target.type & TYPE.MONSTER && !/\bSet\b[^.]*\bmonster/i.test(a.phrase) && !/\bplace\b/i.test(a.phrase)) continue;
  // Condizione illeggibile su "un mostro qualunque" (stesso nome di quello rivelato, ATK pari al danno…): non dice niente
     // di questa carta, si lascia fuori (come fa ygo-decklab).

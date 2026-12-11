@@ -103,7 +103,7 @@ export function showSuperPoly(app) {
     paintSel();
     compute();
   });
-  toolPage(app, "Super Polymerization", "Fusion Monsters with generic Materials you can make with the opponent's monsters",
+  toolPage(app, "Super Poly", "Fusion Monsters with generic Materials you can make with the opponent's monsters",
     meta,
     h("div.tool-grid",
       h("div.tool-col", oppList.el, selBox, h("section.card-box", h("label.check", mineToggle, " Also count my own monsters"), h("p.muted.small", "One Material can be one of your monsters (from your deck, or any monster if you remove it)."), mineBox)),

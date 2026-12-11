@@ -1070,6 +1070,7 @@ export class DuelView {
         if (this.winLogged) continue;
         this.winLogged = true;
       }
+      this.trackWinCard(m);
       this.logMessage(m);
       this.trackConfirmed(m);
       this.trackLingering(m);
@@ -1320,11 +1321,33 @@ export class DuelView {
     for (let p = 0; p < 2; p++) if (this.lp[p] !== snapshot.players[p].lp) this.setLP(p, snapshot.players[p].lp, false);
   }
 
+  /**
+   * Ultima carta che ha agito (attivazione, risoluzione, Duel.Hint(HINT_CARD)): una vittoria per effetto con un codice
+   * personalizzato prende il testo di questa carta, non del codice, così due giocatori possono usare lo stesso codice.
+   */
+  trackWinCard(m) {
+    if (m.type === MSG.CHAINING) this.winCard = m.code;
+    else if (m.type === MSG.CHAIN_SOLVING) this.winCard = this.chainLinks[m.chain_size]?.code ?? this.winCard;
+    else if (m.type === MSG.HINT && m.hint_type === HINT.CARD) this.winCard = Number(m.hint);
+    // finita la catena o cambiata la fase, la carta non è più quella che agisce
+    else if (m.type === MSG.CHAIN_END || m.type === MSG.NEW_PHASE) this.winCard = null;
+  }
+
+  /** Testo sotto VICTORY/DEFEAT: quello della carta personalizzata che ha vinto, o quello ufficiale del codice. */
+  victoryText(reason) {
+    if (reason == null) return "";
+    const official = victoryString(reason);
+    // 0-4: LP, Deck, tempo, resa, connessione; gli effetti partono da 0x10
+    const c = reason >= 0x10 && this.winCard ? getCard(this.winCard) : null;
+    if (c?.custom && (c.victory?.trim() || !official)) return c.victory?.trim() || `Victory by the effect of "${c.name}"`;
+    return official;
+  }
+
   showResult({ winner, reason, text, sub: extra }) {
     const won = winner === this.me;
     const draw = winner === 2 || winner == null;
     const title = text ?? (draw ? "DRAW" : won ? "VICTORY" : "DEFEAT");
-    const sub = extra || (reason != null ? victoryString(reason) : "");
+    const sub = extra || this.victoryText(reason);
     // Un clic in qualsiasi punto della schermata del risultato esce dal duello (i pulsanti sopra fanno il loro).
     this.overlay.append(
       h(

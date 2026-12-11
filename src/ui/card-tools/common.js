@@ -7,12 +7,16 @@ import { db, getCard } from "../../data/db.js";
 import { settings } from "../../data/settings.js";
 import { loadDecks, parseDeckText, deckCover, banlistByName } from "../../deck/deck.js";
 import { buildIndex } from "../../data/card-text.js";
+import { usePrecomputed } from "../../data/deck-restrictions.js";
 import { currentMeta, reloadMeta } from "../../data/meta.js";
 
 let index = null;
 /** Indice di nomi e archetipi del database (una volta sola). */
 export function toolIndex() {
-  if (!index || index.list !== db.list) index = buildIndex(db.list, db.strings.setname);
+  if (!index || index.list !== db.list) {
+    index = buildIndex(db.list, db.strings.setname);
+    usePrecomputed(db.restrictions);
+  }
   return index;
 }
 

@@ -50,6 +50,10 @@ Nessun bug aperto.
 - [ ] **Descrizione tagliata**: la descrizione della HDPC viene tagliata prima della fine.
 - [ ] **Carta in più categorie**: una carta può stare solo in una categoria alla volta, ed è sbagliato.
 
+### Card Tools
+- [ ] **How to get any card: tipo di evocazione**: un'evocazione Fusion/Synchro/Xyz/Link/Rituale contava per qualunque mostro (es. Ketu Dracotail, "Fusion Summon", tra i modi di prendere Stardust Dragon). Ora vale solo per i mostri di quel tipo che si possono evocare così; una Special Summon semplice non conta per i mostri che "Must be Synchro Summoned" (o simili), a meno che l'effetto la tratti come quell'evocazione o ignori le condizioni di evocazione.
+- [ ] **Deck Restrictions: restrizioni non trovate**: mancavano "you cannot Normal or Special Summon" (Super Starslayer TY-PHON), "You cannot Pendulum Summon, except …" (Couplet), "cards cannot be added from either player's Main Deck" (Droll & Lock Bird), "your monsters cannot attack directly" (S:P Little Knight), "neither player can …" e "You cannot activate non-LIGHT monster effects" (Shopina), più attacchi, Fusion/Synchro/Xyz/Link/Ritual Summon, "you can only Special Summon Level 3 or higher", effetti nel GY, Set. Le frasi "you cannot" che non si sanno leggere restano come "To check on the card" invece di sparire.
+
 ### Deck builder
 - [ ] **Schermate del deck senza deck builder**: ![alt text](image-5.png) alcune schermate che lavorano sul deck non usano il deck builder.
 - [ ] **Carte TCG segnate come OCG**: carte uscite sia in TCG sia in OCG (es. W:P Fancy Ball, Unchained Oni of Shyma) avevano il badge OCG e il nome tradotto dall'OCG, perché il database di ProjectIgnis non le ha ancora aggiornate. Ora, se per YGOPRODeck sono già uscite in TCG, diventano TCG+OCG con nome e testo ufficiali; i dati si rigenerano ogni giorno (1.0.56).
