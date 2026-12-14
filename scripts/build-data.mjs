@@ -338,6 +338,9 @@ const ygo = offline ? null : await ygoCards();
 applyTcgReleases(cards, ygo);
 writeCards(cards);
 buildStrings();
+// Restrizioni delle carte (Deck Restriction Analyzer), lette una volta qui invece che nel browser.
+const { buildRestrictions } = await import("./build-restrictions.mjs");
+console.log("restrictions.json:", await buildRestrictions());
 await buildBanlists();
 buildScripts(cards);
 // API Lua per l'editor degli script delle carte personalizzate (dagli script appena copiati).

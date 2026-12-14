@@ -57,6 +57,11 @@ const DEFAULTS = {
   localStart: null, // Vs CPU e Test Duel: mano e board di partenza scelte (ui/start-state.js), null = partenza normale
   bookmarks: [], // editor: codici delle carte salvate tra i preferiti (scheda "Bookmarks")
   bookmarksSeeded: [], // preferiti predefiniti già proposti (vedi src/data/bookmarks.js)
+  // Card Tools: proxy CORS per riscaricare il meta da yugiohmeta.com dal browser ({url} = indirizzo codificato)
+  // e la sua chiave privata (inviata come header X-API-Key, come vuole cors.lol). Vuoti = solo il meta del build.
+  corsProxy: "https://api.cors.lol/?url={url}",
+  corsProxyKey: "",
+  metaFormat: "TCG", // Card Tools: meta TCG o OCG
   editorView: "grid", // editor: risultati della ricerca come carte ("grid") o come lista ("list")
   editorSort: "name", // editor: ordine dei risultati, "name", "popular" o "trending" (popolarità su YGOPRODeck)
   editorStaples: false, // editor: solo le staple (YGOPRODeck)

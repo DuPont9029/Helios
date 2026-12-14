@@ -24,7 +24,7 @@ import { statusChanged } from "../net/social.js";
 import { eloRelays } from "../net/elo.js";
 import { uploadHistory, rememberUpload, forgetUpload } from "../data/uploads.js";
 import { fieldList, fieldsBase, fieldFiles, isZip, storedSize, forgetZips, useZipFile, BUILD_FIELDS_URL, BUILTIN_FIELDS } from "../data/fields3d.js";
-import { COACHING } from "../data/features.js";
+import { COACHING, CARD_TOOLS } from "../data/features.js";
 
 /** Copia un testo segreto: prima si conferma. */
 async function copySecret(title, message, text) {
@@ -999,6 +999,13 @@ export function showSettings(app) {
           iceOut
         ),
         profileSection(field, area),
+        CARD_TOOLS && h(
+          "section.card-box",
+          h("h3", "Card Tools (meta)"),
+          h("p.muted.small", `The meta of the week (yugiohmeta.com) comes with the site's data${db.meta?.built ? `, updated ${new Date(db.meta.built).toLocaleDateString("en-US")}` : ""}. To reload it from the browser, Card Tools goes through a CORS proxy: e.g. a free key from cors.lol.`),
+          field("CORS proxy", text("corsProxy", { placeholder: "https://api.cors.lol/?url={url}" }), "{url} = the yugiohmeta address. Empty = only the meta that comes with the site."),
+          field("Proxy key", text("corsProxyKey", { type: "password", autocomplete: "off" }), "Private key of the proxy, sent as the X-API-Key header. Stored only in this browser.")
+        ),
         h("section.card-box", h("h3", "AI (custom cards)"), h("p.muted.small", "With an AI key, the custom card editor can generate cards from a description: data, text and Lua script."), ...aiKeyFields(field)),
         h(
           "section.card-box",

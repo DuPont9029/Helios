@@ -191,6 +191,98 @@
 .hdpc-table { width: 100%; margin-top: 10px; border-collapse: collapse; font: 600 13px var(--mono); }
 .hdpc-table td { padding: 4px 6px; border-top: 1px solid var(--line); }
 .hdpc-table td:last-child { text-align: right; color: var(--accent-soft); }
+/* Card Tools (How to get any card, Super Polymerization, Deck Restrictions, Hand Traps): pagina come l'HDPC */
+.tool-grid { display: grid; grid-template-columns: 340px minmax(0, 1fr); gap: 16px; align-items: start; }
+.tool-col { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.tool-results { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.tool-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 8px 12px; border: 1px solid var(--line); background: rgba(0, 0, 0, 0.25); }
+.tool-meta-label { display: flex; align-items: center; gap: 4px; font: 700 12px var(--mono); text-transform: uppercase; letter-spacing: 0.06em; color: var(--accent); }
+.tool-seg { display: flex; flex-wrap: wrap; gap: 6px; }
+.tool-tabs .btn { flex: 1 1 0; }
+.tool-chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.tool-chips .spacer, .tool-decks-head .spacer { flex: 1; }
+.tool-chips .btn b { margin-left: 4px; font-family: var(--mono); }
+.tool-decks-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.tool-decks-head h3 { margin: 0; }
+.tool-deck-chips { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; max-height: 420px; overflow: auto; }
+.tool-deck-chip { display: flex; align-items: center; gap: 8px; padding: 4px 6px; border: 1px solid var(--line); background: rgba(0, 0, 0, 0.2); }
+.tool-deck-cover { width: 30px; flex: none; }
+.tool-deck-chip .btn.round { width: 30px; height: 30px; font-size: 16px; border-width: 1px; }
+.tool-deck-name { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.tool-deck-name b, .tool-deck-name small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.card-box.tool-target { display: flex; flex-direction: row; gap: 12px; align-items: flex-start; }
+.tool-target-card { width: 96px; flex: none; }
+.tool-target-info { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; min-width: 0; }
+.tool-target-info h3, .tool-target-info p { margin: 0; }
+.tool-group-head { display: flex; align-items: center; gap: 10px; }
+.tool-group-head h3 { margin: 0; }
+.tool-count { padding: 0 6px; font: 700 12px var(--mono); background: var(--accent); color: var(--on-gold); }
+.tool-rows { display: flex; flex-direction: column; gap: 8px; }
+.tool-card-row { display: flex; gap: 10px; align-items: flex-start; min-width: 0; }
+.tool-card-img { width: 46px; flex: none; }
+.tool-card-row.small .tool-card-img { width: 32px; }
+.tool-card-info { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1; }
+.tool-card-info > small { font-size: 12px; }
+.tool-tags { display: flex; flex-wrap: wrap; gap: 4px; }
+.tool-tags .tag { font-size: 11px; }
+.tag.act-add { border-color: var(--accent); color: var(--accent); }
+.tag.act-summon { border-color: #6cc4ff; color: #6cc4ff; }
+.tag.act-send { border-color: #b48cff; color: #b48cff; }
+.tag.dur-duel { border-color: var(--danger); color: var(--danger); }
+.tool-quote { display: block; font-size: 12px; color: var(--muted); quotes: "\201C" "\201D"; }
+.tool-restr-what { font-size: 13px; }
+.tool-restr-note { margin: 8px 0 0; font-size: 12px; }
+.tool-restr-locked { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 6px; }
+.tool-restr-locked p { margin: 0; }
+.tool-restr-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; font-size: 13px; }
+.tool-restr-head .spacer { flex: 1; }
+.tool-restr-head b.heavy { color: var(--danger); }
+.tool-restr-head b.part { color: var(--star); }
+.tool-locked-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 4px 10px; }
+.tool-locked-row { display: flex; align-items: center; gap: 6px; font-size: 12px; min-width: 0; }
+.tool-locked-row .tool-card-img { width: 24px; }
+.tool-locked-row > span:not(.tag) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.tool-locked-row b { font: 700 11px var(--mono); color: var(--accent-soft); }
+.tool-proper .tool-group-head .icon { font-size: 22px; }
+.tool-proper.yes { border-left: 3px solid var(--ok); }
+.tool-proper.yes .tool-group-head .icon { color: var(--ok); }
+.tool-proper.no { border-left: 3px solid var(--danger); }
+.tool-proper.no .tool-group-head .icon { color: var(--danger); }
+.tool-proper p { margin: 4px 0; }
+.modal.tool-modal { width: min(760px, 96vw); }
+.modal.tool-modal .tool-rows { max-height: 70vh; overflow: auto; }
+.tool-restr-what .icon { vertical-align: -3px; }
+.tool-restr-what .icon { font-size: 16px; color: var(--danger); }
+.tool-locked { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 4px; }
+.tool-locked .mini-cards { display: flex; flex-wrap: wrap; gap: 3px; }
+.tool-sel { display: flex; flex-wrap: wrap; gap: 6px; }
+.tool-sel-btn { display: flex; align-items: center; gap: 6px; }
+.tool-matrix-wrap { overflow: auto; max-width: 100%; max-height: 70vh; margin-top: 8px; border: 1px solid var(--line); }
+.tool-matrix { border-collapse: collapse; font: 600 12px var(--mono); }
+.tool-matrix th, .tool-matrix td { padding: 4px 6px; border-bottom: 1px solid var(--line); text-align: center; }
+.tool-matrix thead th { position: sticky; top: 0; z-index: 2; background: var(--panel-solid); vertical-align: bottom; }
+.tool-matrix thead th span { display: block; max-width: 74px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
+.tool-matrix tbody th { position: sticky; left: 0; z-index: 1; background: var(--panel-solid); text-align: left; font: 600 13px var(--font); }
+.tool-matrix thead th:first-child { left: 0; z-index: 3; }
+.tool-matrix-card { display: flex; gap: 8px; align-items: center; width: 250px; }
+.tool-matrix-card .tool-card-img { width: 34px; }
+.tool-matrix-card > div:last-child { display: flex; flex-direction: column; min-width: 0; font-weight: 600; }
+.tool-matrix-card small { font: 400 11px var(--font); white-space: normal; color: var(--muted); }
+.tool-cell { min-width: 52px; cursor: pointer; }
+.tool-cell.no { color: var(--muted); cursor: default; }
+.tool-cell.opp { color: var(--accent); background: rgba(56, 198, 255, 0.22); }
+.tool-cell.mine { color: var(--accent); background: rgba(255, 200, 80, 0.12); }
+.tool-cell.total { cursor: default; color: var(--accent-soft); }
+.tool-cell.heat { background: hsla(calc(var(--p) * 120), 70%, 45%, calc(0.15 + var(--p) * 0.45)); }
+.tool-cell.heat small { opacity: 0.75; }
+.tool-cell.best { outline: 2px solid #fff; outline-offset: -2px; }
+.tool-expose { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(60px, 1fr) 44px; gap: 4px 10px; align-items: center; font-size: 13px; }
+.tool-expose small { grid-column: 1 / -1; margin-top: -2px; }
+.tool-bar { height: 8px; background: rgba(255, 255, 255, 0.08); }
+.tool-bar i { display: block; height: 100%; background: var(--accent); }
+.tool-verdict p { margin: 0; }
+.tool-verdict .icon { vertical-align: -4px; }
+.tool-verdict .icon { color: var(--accent); }
 .card-search-list .announce-row span { display: flex; flex-direction: column; }
 .card-search-list .announce-row small { font-size: 11px; }
 
@@ -307,6 +399,16 @@ button.combo-start:hover { border-color: var(--accent); background: rgba(56, 198
 /* scelta di una carta dalla decklist (openCardChooser) */
 .deck-card.choosable { cursor: pointer; }
 .deck-card.choosable:hover { outline: 2px solid var(--accent); outline-offset: 1px; }
+.deck-card-tags { display: flex; flex-direction: column; gap: 2px; margin-top: 3px; }
+.deck-grid > .deck-card { min-width: 0; }
+.deck-card-tags { min-width: 0; }
+.deck-tag { padding: 1px 3px; font: 700 8px/1.25 var(--mono); letter-spacing: 0.03em; text-transform: uppercase; overflow-wrap: anywhere; }
+.deck-tag.imposes { color: var(--accent); background: rgba(56, 198, 255, 0.14); }
+.deck-tag.locked { color: var(--danger); background: rgba(255, 59, 78, 0.14); }
+.deck-card.dim { opacity: 0.25; filter: grayscale(1); }
+.deck-card.hl-imposes { outline: 2px solid var(--accent); outline-offset: 1px; }
+.deck-card.hl-locked { outline: 2px solid var(--danger); outline-offset: 1px; }
+.view-highlight { display: flex; flex-wrap: wrap; gap: 4px; }
 .deck-card.not-choosable { opacity: 0.3; filter: grayscale(1); cursor: not-allowed; }
 /* Deck builder con parti con un nome (stato di partenza, hand trap): la parte attiva riceve la ricerca. */
 .collect-mode .deck-part { cursor: pointer; }

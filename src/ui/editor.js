@@ -15,6 +15,7 @@ import {
 } from "../deck/deck.js";
 import { forgetItems } from "../data/sync-store.js";
 import { DEFAULT_DECKS } from "../data/default-decks.js";
+import { CARD_TOOLS } from "../data/features.js";
 
 const MAX = { main: 60, extra: 15, side: 15 };
 
@@ -346,9 +347,10 @@ export function openDecklistEditor(list, { title = "Decklist" } = {}) {
  * trascinando si riordina. main/extra/side: le carte disponibili; picked: quelle già scelte.
  * block: si vedono tutte le copie ma una carta si sposta sempre insieme alle sue copie e le parti restano
  * nell'ordine del deck builder (es. i gruppi dell'HDPC, dove conta la carta e non la singola copia).
+ * allowExtra: si possono scegliere anche le carte dell'Extra Deck (es. i mostri da prendere con Super Polymerization).
  * Restituisce le carte scelte (in ordine) o null (annullato).
  */
-export function openDeckPicker({ main, extra = [], side = [], picked = [], title, label, max = 10, hint = "", block = false }) {
+export function openDeckPicker({ main, extra = [], side = [], picked = [], title, label, max = 10, hint = "", block = false, allowExtra = false }) {
   return new Promise((resolve) => {
     const layer = h("div.side-editor-layer");
     document.body.append(layer);
@@ -364,13 +366,15 @@ export function openDeckPicker({ main, extra = [], side = [], picked = [], title
     // Le carte scelte non sono più tra quelle disponibili: si tolgono dal Main Deck (o dal Side).
     const rest = [...main];
     const restSide = [...side];
+    const restExtra = [...extra];
     for (const code of picked) {
       const i = rest.indexOf(code);
       if (i >= 0) rest.splice(i, 1);
+      else if (allowExtra && restExtra.indexOf(code) >= 0) restExtra.splice(restExtra.indexOf(code), 1);
       else if (restSide.indexOf(code) >= 0) restSide.splice(restSide.indexOf(code), 1);
     }
-    const deck = { id: "combo-pick", name: title, main: sortDeckPart(rest), extra: sortDeckPart(extra), side: sortDeckPart(restSide), hand: block ? sortDeckPart(picked) : [...picked] };
-    showEditor(host, { embed: { deck, title, onDone: finish, pick: { label, max, hint, block, side: [...side] } } });
+    const deck = { id: "combo-pick", name: title, main: sortDeckPart(rest), extra: sortDeckPart(restExtra), side: sortDeckPart(restSide), hand: block ? sortDeckPart(picked) : [...picked] };
+    showEditor(host, { embed: { deck, title, onDone: finish, pick: { label, max, hint, block, allowExtra, side: [...side] } } });
   });
 }
 
@@ -400,9 +404,10 @@ export function openCardChooser({ main = [], extra = [], side = [], title, subti
 /**
  * Una decklist da guardare (es. le carte che servono a uno spreadsheet): la schermata del deck builder in
  * sola lettura. marks: Map codice -> { kind: "used" | "short", count } (count copie evidenziate, le prime);
- * legend: testo del pannello a destra.
+ * legend: testo del pannello a destra. tags: Map codice -> [{ text, kind, type }] etichette sotto la carta (es. "Imposes ·
+ * Summon lock" delle restrizioni); highlight: [{ key, label }] bottoni che evidenziano le carte con etichette di quel type.
  */
-export function openDeckViewer({ main = [], extra = [], side = [], title, subtitle = "", marks = null, legend = "", actions = [] }) {
+export function openDeckViewer({ main = [], extra = [], side = [], title, subtitle = "", marks = null, legend = "", actions = [], tags = null, highlight = [] }) {
   return new Promise((resolve) => {
     const layer = h("div.side-editor-layer");
     document.body.append(layer);
@@ -412,7 +417,7 @@ export function openDeckViewer({ main = [], extra = [], side = [], title, subtit
       layer.remove();
       resolve();
     };
-    showEditor(host, { embed: { deck: { id: "view", name: title, main, extra, side }, title, onDone: finish, view: { subtitle, marks, legend, actions } } });
+    showEditor(host, { embed: { deck: { id: "view", name: title, main, extra, side }, title, onDone: finish, view: { subtitle, marks, legend, actions, tags, highlight } } });
   });
 }
 
@@ -952,6 +957,11 @@ export function showEditor(app, { side = null, embed = null } = {}) {
       }],
       ["Clear", async () => { if (await confirmModal("Clear the deck?", deck.name, "Clear", "Cancel", { danger: true })) change(() => { deck.main = []; deck.extra = []; deck.side = []; }); }],
       ["Manage decks…", manageDecks],
+      // Card Tools: le restrizioni delle carte del mazzo e le carte che bloccano (ui/card-tools/restrictions.js)
+      ...(CARD_TOOLS ? [["Restrictions…", async () => {
+        const { restrictionsView } = await import("./card-tools/restrictions.js");
+        openModal({ title: `Restrictions · ${deck.name}`, className: "tool-modal", body: [restrictionsView(cloneDeck(deck))], actions: [{ label: "Close", primary: true, value: true }] });
+      }]] : []),
     ]),
     menu("Import ▾", [
       ["From clipboard (Omega, YDK, ydke://)", async () => importHere(await importDeck("clipboard"))],
@@ -1040,6 +1050,22 @@ export function showEditor(app, { side = null, embed = null } = {}) {
   const viewToolbar = view && h(
     "div.editor-toolbar.side-toolbar",
     h("div.side-title", h("b", embed.title), view.subtitle ? h("span.muted", view.subtitle) : null, view.legend ? h("span.muted.small", view.legend) : null),
+    // Evidenzia le carte con le etichette di un tipo (openDeckViewer highlight); un secondo clic toglie
+    view?.highlight?.length ? h("div.view-highlight", view.highlight.map((x) => h("button.btn.small.ghost", {
+      dataset: { key: x.key },
+      onclick: (e) => {
+        const btn = e.currentTarget;
+        const on = !btn.classList.contains("primary");
+        const root = btn.closest(".side-editor-layer") ?? document;
+        for (const b of root.querySelectorAll(".view-highlight .btn")) b.classList.toggle("primary", on && b === btn);
+        for (const el of root.querySelectorAll(".deck-card")) {
+          const kinds = (el.dataset.tagKinds ?? "").split(" ");
+          el.classList.toggle("dim", on && !kinds.some((k) => k.startsWith(`${x.key}:`)));
+          el.classList.toggle("hl-imposes", on && kinds.includes(`${x.key}:imposes`));
+          el.classList.toggle("hl-locked", on && kinds.includes(`${x.key}:locked`));
+        }
+      },
+    }, x.label))) : null,
     h("div.spacer"),
     // Azioni in più del chiamante (es. "Copy to my decks" dalla scheda di un giocatore): { label, icon, title, onClick }
     ...(view?.actions ?? []).map((a) => h("button.btn", { title: a.title ?? "", onclick: () => a.onClick() }, a.icon ? icon(a.icon) : null, a.icon ? " " : null, a.label)),
@@ -1073,7 +1099,7 @@ export function showEditor(app, { side = null, embed = null } = {}) {
   const pickHelp = pick && h(
     "aside.search-panel.side-help",
     h("h3", pick.label),
-    h("p", `Click a card to put it in the ${pick.label.toLowerCase()} (at most ${pick.max}); click it there to put it back. Extra Deck cards cannot be in the hand.`),
+    h("p", `Click a card to put it in the ${pick.label.toLowerCase()} (at most ${pick.max}); click it there to put it back.${pick.allowExtra ? "" : " Extra Deck cards cannot be in the hand."}`),
     pick.block ? h("p.muted.small", "All the copies of a card move together; the cards stay in the Deck Builder order.") : null,
     pick.hint ? h("p.muted.small", pick.hint) : null,
     h("p.muted.small", `${pick.block ? "" : "Drag the cards to reorder them. "}Ctrl+Z undo, Reset goes back to the cards chosen before.`)
@@ -1279,7 +1305,7 @@ export function showEditor(app, { side = null, embed = null } = {}) {
       });
     }
     if (to === "hand") {
-      if (isExtraDeckCard(getCard(code))) return toast("Extra Deck cards cannot be in the hand", { kind: "error" });
+      if (!pick.allowExtra && isExtraDeckCard(getCard(code))) return toast("Extra Deck cards cannot be in the hand", { kind: "error" });
       const adding = pick.block ? deck[from].filter((x) => x === code).length : 1;
       if (deck.hand.length + adding > pick.max) return toast(`At most ${pick.max} cards`, { kind: "error" });
     }
@@ -1410,6 +1436,16 @@ export function showEditor(app, { side = null, embed = null } = {}) {
       const left = markLeft.get(code) ?? 0;
       if (left > 0) markLeft.set(code, left - 1);
       const el = h(`div.deck-card${mark && left > 0 ? `.mark-${mark.kind}` : ""}`, cardFace(code), regionBadge(code));
+      // Etichette (openDeckViewer tags): sotto la prima copia; tutte le copie sanno di che tipo sono, per evidenziarle.
+      const tags = view.tags?.get(code);
+      if (tags?.length) {
+        el.dataset.tagTypes = [...new Set(tags.map((t) => t.type))].join(" ");
+        el.dataset.tagKinds = [...new Set(tags.map((t) => `${t.type}:${t.kind}`))].join(" ");
+        if (!tagSeen.has(code)) {
+          tagSeen.add(code);
+          el.append(h("div.deck-card-tags", tags.map((t) => h(`span.deck-tag.${t.kind}`, { title: t.text }, t.text))));
+        }
+      }
       el.addEventListener("mouseenter", () => detail.show(code));
       // Telefono: niente pannello dei dettagli, la pressione lunga apre la scheda della carta.
       onLongPress(el, () => openCardSheet(code));
@@ -1489,8 +1525,10 @@ export function showEditor(app, { side = null, embed = null } = {}) {
 
   // Sola lettura: copie ancora da evidenziare per ogni carta (si riparte a ogni disegno).
   let markLeft = new Map();
+  let tagSeen = new Set();
   function renderDeck() {
     markLeft = new Map([...(view?.marks ?? [])].map(([code, m]) => [code, m.count]));
+    tagSeen = new Set();
     for (const p of PARTS) {
       const { grid, head } = parts[p];
       const codes = deck[p];

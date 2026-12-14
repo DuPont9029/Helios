@@ -349,6 +349,9 @@ export async function showCustomCards(app, { select: selectCode = null, create =
           h("div", h("b", "Lua script"), h("span.muted.small", c.scriptAuto !== false ? " · automatic (Summon procedure of the card type)" : ` · ${c.script.split("\n").length} lines`)),
           h("button.btn.primary", { onclick: async () => { await flush(); showScriptPage(app, c, { onBack: (saved) => showCustomCards(app, { select: saved.code }) }); } }, icon("code"), " Edit script")
         ),
+        // Duel.Win con un codice tutto suo: a fine duello si legge questo testo (vedi DuelView.victoryText)
+        field("Victory text", h("input.input", { type: "text", maxLength: 150, value: c.victory ?? "", placeholder: `Victory by the effect of "${c.name}"`, oninput: (e) => { c.victory = e.target.value; saveSoon(); } }),
+          "If this card wins the Duel: in its script call Duel.Hint(HINT_CARD,0,id) and then Duel.Win(tp,0x60) (any code from 0x60 to 0xff). Helios shows the text of the card that made the win, so the same code on the opponent's custom cards is no problem."),
         notesField(),
       ].filter(Boolean)
     );

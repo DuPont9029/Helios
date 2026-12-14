@@ -95,6 +95,8 @@ export function cleanCard(c) {
     customSet: c.customSet && int(c.customSet.code, 1, 0xffff, 0) && str(c.customSet.name, 40).trim() ? { code: c.customSet.code, name: str(c.customSet.name, 40).trim() } : null,
     // note di chi l'ha creata (Markdown): non si vedono sulla carta e non vanno all'avversario (customCardsIn)
     notes: str(c.notes, MAX_NOTES),
+    // testo della vittoria con Duel.Win da un codice non ufficiale (0x60+): va anche all'avversario, come la carta
+    victory: str(c.victory, 150),
     script: str(c.script, MAX_SCRIPT),
     // lo script segue il tipo della carta (procedure di evocazione) finché non lo si modifica a mano
     scriptAuto: c.scriptAuto === true,
@@ -121,6 +123,7 @@ async function register(c) {
   const card = parseCard(cardRow(c));
   card.search = (card.name + "\n" + card.desc).toLowerCase();
   card.custom = true;
+  card.victory = c.victory ?? "";
   // aspetto da Token: come i Token veri non si cerca e non va nel Deck (si crea con Duel.CreateToken), ma resta
   // visibile tra le carte collegate
   card.tokenLook = c.look === "token";

@@ -50,12 +50,17 @@ Nessun bug aperto.
 - [ ] **Descrizione tagliata**: la descrizione della HDPC viene tagliata prima della fine.
 - [ ] **Carta in più categorie**: una carta può stare solo in una categoria alla volta, ed è sbagliato.
 
+### Card Tools
+- [ ] **How to get any card: tipo di evocazione**: un'evocazione Fusion/Synchro/Xyz/Link/Rituale contava per qualunque mostro (es. Ketu Dracotail, "Fusion Summon", tra i modi di prendere Stardust Dragon). Ora vale solo per i mostri di quel tipo che si possono evocare così; una Special Summon semplice non conta per i mostri che "Must be Synchro Summoned" (o simili), a meno che l'effetto la tratti come quell'evocazione o ignori le condizioni di evocazione.
+- [ ] **Deck Restrictions: restrizioni non trovate**: mancavano "you cannot Normal or Special Summon" (Super Starslayer TY-PHON), "You cannot Pendulum Summon, except …" (Couplet), "cards cannot be added from either player's Main Deck" (Droll & Lock Bird), "your monsters cannot attack directly" (S:P Little Knight), "neither player can …" e "You cannot activate non-LIGHT monster effects" (Shopina), più attacchi, Fusion/Synchro/Xyz/Link/Ritual Summon, "you can only Special Summon Level 3 or higher", effetti nel GY, Set. Le frasi "you cannot" che non si sanno leggere restano come "To check on the card" invece di sparire.
+
 ### Deck builder
 - [ ] **Schermate del deck senza deck builder**: ![alt text](image-5.png) alcune schermate che lavorano sul deck non usano il deck builder.
 - [ ] **Carte TCG segnate come OCG**: carte uscite sia in TCG sia in OCG (es. W:P Fancy Ball, Unchained Oni of Shyma) avevano il badge OCG e il nome tradotto dall'OCG, perché il database di ProjectIgnis non le ha ancora aggiornate. Ora, se per YGOPRODeck sono già uscite in TCG, diventano TCG+OCG con nome e testo ufficiali; i dati si rigenerano ogni giorno (1.0.56).
 - [ ] **Token di Helios nella ricerca**: le carte personalizzate con "Token look" comparivano cercando "token"; ora, come i Token veri, non compaiono nella ricerca e non entrano nel Deck, ma restano tra le carte collegate (1.0.44).
 
 ### Interfaccia
+- [ ] **Sito deployato bloccato su schermo vuoto**: dopo il deploy programmato del 13/12 la CDN di GitHub Pages serviva vuote le versioni compresse (gzip) di alcuni file JS/CSS e ygoweb.eu restava sullo sfondo (lo standalone invece andava); ripubblicare non bastava, perché i file avevano lo stesso nome. Ora ogni build mette i file in una cartella sua (assets/<id>/), così ogni deploy ha indirizzi nuovi (1.0.77).
 - [ ] **Registrazione dello username ripresa sul contratto sbagliato**: dopo un nuovo deploy del registro, Helios riprendeva il primo passo (commit) fatto sul registro vecchio e il secondo passo falliva; ora una registrazione a metà vale solo per il suo registro e la sua rete.
 - [ ] **Player card fuori dal riquadro in Settings**: testi, pulsanti, motivi e mazzi della Player card uscivano dalla colonna di Settings e venivano tagliati; ora la colonna si adatta e motivi e mazzi vanno a capo.
 - [ ] **Scheda svuotata da un altro browser**: aprendo Helios in un secondo browser con lo stesso profilo (es. Chrome oltre a Zen), la scheda pubblica veniva ripubblicata senza immagine, frase, colori e mazzi, che stanno solo nel browser dove si sono scelti. Ora all'avvio i dati mancanti si prendono dalla scheda pubblicata, e se questa è diversa da quella del browser (es. già svuotata) viene ripubblicata completa.
