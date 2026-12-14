@@ -33,6 +33,9 @@ export default defineConfig(({ mode }) => {
   const single = { output: { inlineDynamicImports: true } };
   // Stessa configurazione pubblica del sito (TURN e segnalazione di .env.production), non .env.standalone.
   if (standalone) Object.assign(process.env, { ...loadEnv("production", process.cwd(), "VITE_"), ...process.env });
+  // Cartella dei file del build diversa a ogni build (assets/<id>/): ogni deploy ha URL nuovi, così una copia
+  // vecchia o rotta rimasta nella CDN di GitHub Pages (es. file gzip vuoti) non può più rompere il sito.
+  const buildId = (process.env.GITHUB_RUN_ID ? Number(process.env.GITHUB_RUN_ID) : Date.now()).toString(36);
   return {
     // Percorsi relativi: il build funziona anche in una sottocartella (es. GitHub Pages).
     base: "./",
@@ -44,6 +47,7 @@ export default defineConfig(({ mode }) => {
     build: {
       target: "es2022",
       chunkSizeWarningLimit: standalone ? 100000 : 2000,
+      ...(!standalone && { assetsDir: `assets/${buildId}` }),
       ...(standalone && { outDir: "dist-standalone", rollupOptions: single, assetsInlineLimit: 1e9, cssCodeSplit: false, modulePreload: false }),
     },
     server: {
