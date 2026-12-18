@@ -184,6 +184,8 @@ export async function negotiate(mux, opts) {
     ranked: !!opts.ranked,
     // Carte personalizzate del mio mazzo (dati, script e artwork piccolo): l'avversario le vede e le gioca uguali.
     custom: myCustom,
+    // Campi in più di chi chiama (es. la decklist registrata in un torneo TCG/OCG).
+    ...(opts.extraHello ?? {}),
   };
   // La foto è facoltativa: se con le carte personalizzate il messaggio supera il limite (net/guard.js) si toglie.
   if (helloMsg.avatar && JSON.stringify(helloMsg).length > 380 * 1024) helloMsg.avatar = null;
@@ -206,6 +208,12 @@ export async function negotiate(mux, opts) {
   if (theirErrors.length) {
     mux.send({ t: "reject", reason: `Invalid Deck for banlist "${options.banlist || "none"}":\n${theirErrors.slice(0, 6).join("\n")}` });
     throw new Error(`Your opponent's Deck is invalid:\n${theirErrors.slice(0, 6).join("\n")}`);
+  }
+  // Controlli in più di chi chiama (torneo TCG/OCG: mazzo uguale a quello registrato, regole del torneo).
+  const extraErrors = opts.checkHello ? await opts.checkHello(hello, options) : [];
+  if (extraErrors.length) {
+    mux.send({ t: "reject", reason: extraErrors.slice(0, 6).join("\n") });
+    throw new Error(extraErrors.slice(0, 6).join("\n"));
   }
   mux.send({ t: "reveal", rand: myRand });
   const reveal = await Promise.race([

@@ -25,7 +25,9 @@ const SHAPES = {
     (m.pk === undefined || (isStr(m.pk, 64) && HEX64.test(m.pk))) && (m.ranked === undefined || typeof m.ranked === "boolean") &&
     (m.moai == null || isObj(m.moai)) &&
     // carte personalizzate del mazzo (le controlla una per una data/custom-cards.js: cleanCard)
-    (m.custom == null || (Array.isArray(m.custom) && m.custom.length <= 120 && m.custom.every(isObj))),
+    (m.custom == null || (Array.isArray(m.custom) && m.custom.length <= 120 && m.custom.every(isObj))) &&
+    // torneo TCG/OCG: la decklist registrata (Main, Extra, Side) e il sale della sua impronta
+    (m.tour == null || (isObj(m.tour) && isObj(m.tour.list) && codes(m.tour.list.main, 60) && codes(m.tour.list.extra, 15) && codes(m.tour.list.side, 15) && isStr(m.tour.salt, 64))),
   // Partite classificate (ELO): firme dello start e del risultato.
   "rank-start": (m) => isStr(m.sig, 128) && SIG.test(m.sig),
   "rank-result": (m) => isStr(m.hash, 64) && HEX64.test(m.hash) && isStr(m.sig, 128) && SIG.test(m.sig),
@@ -43,6 +45,8 @@ const SHAPES = {
   surrender: () => true,
   bye: () => true,
   concede: () => true,
+  // torneo TCG/OCG: il tempo del turno è finito, la partita si chiude con il punteggio in game
+  timeup: () => true,
 };
 // Dimensione massima di un messaggio (il "hello" porta sleeve e icone Pendulum, qualche decina di KB).
 const MAX_SIZE = 400 * 1024;

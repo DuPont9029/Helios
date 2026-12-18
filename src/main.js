@@ -3,6 +3,7 @@ import "./styles/duel.css";
 import "./styles/field-crypt.css";
 import "./styles/field-3d.css";
 import "./styles/draft.css";
+import "./styles/tournaments.css";
 import { h, clear, icon, measureRectScale } from "./ui/dom.js";
 import { loadDatabase, db, getCard } from "./data/db.js";
 import { settings } from "./data/settings.js";
@@ -172,6 +173,7 @@ function home(section = null) {
         h("div.menu-section", "Online Duel"),
         item("Constructed", "Online Duels with your Decks · P2P via WebRTC", () => showOnline(app)),
         item("Limited", `Draft decks from a pool you curate · ${loadFormats().length} formats`, () => showDraft(app)),
+        item("Tournaments", "TCG/OCG tournaments with your Decks · Swiss rounds, top cut, brackets", () => import("./ui/tournaments.js").then((m) => m.showTournaments(app))),
         item("Replays", `Watch your Duels again, share them as a code or a video · ${listReplays().length} saved`, () => showReplays(app))
       )
     : section === "training"
