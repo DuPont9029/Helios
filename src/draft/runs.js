@@ -5,7 +5,7 @@
 // (Main ed Extra Deck tengono la loro dimensione per tutta la partita).
 import { getCard, isExtraDeckCard } from "../data/db.js";
 import { artBase } from "../deck/deck.js";
-import { newId } from "./format.js";
+import { newId, deckLimits } from "./format.js";
 import { poolCards } from "./table.js";
 import { seededRandom } from "./packs.js";
 import { tourState, outSeats, pairId } from "./tournament.js";
@@ -13,6 +13,8 @@ import { mergeForSave, forgetItems } from "../data/sync-store.js";
 
 const KEY = "ygoweb.draftRuns";
 export const DRAFT_DECK = { minMain: 30, maxExtra: 15 };
+/** Limiti del mazzo del run: quelli del formato (le modalità nuove li scelgono), altrimenti DRAFT_DECK. */
+export const runDeckLimits = (run) => run?.format?.deck ?? DRAFT_DECK;
 
 export function loadRuns() {
   try {
@@ -62,7 +64,7 @@ export function newRun(table, { me = 0, bestOf = 3, botDecks = [], side = null }
   return {
     id: newId(),
     created: Date.now(),
-    format: { id: f.id, name: f.name, mode: f.mode, rarities: f.rarities, rev: f.rev ?? 1, hash: f.hash ?? null },
+    format: { id: f.id, name: f.name, mode: f.mode, rarities: f.rarities, rev: f.rev ?? 1, hash: f.hash ?? null, deck: deckLimits(f) },
     bestOf,
     me,
     seats: table.seats.map((s, i) => ({ name: s.name, bot: s.bot, binder: s.binder.map(stripItem), deck: s.bot ? botDecks[i] : null })),
@@ -114,10 +116,10 @@ const count = (list) => {
 };
 
 /** Problemi del mazzo rispetto alle regole del draft e al pool (lista vuota = valido). */
-export function draftDeckErrors(deck, binder) {
+export function draftDeckErrors(deck, binder, limits = DRAFT_DECK) {
   const errs = [];
-  if (deck.main.length < DRAFT_DECK.minMain) errs.push(`Main Deck: ${deck.main.length} cards, at least ${DRAFT_DECK.minMain}.`);
-  if (deck.extra.length > DRAFT_DECK.maxExtra) errs.push(`Extra Deck: ${deck.extra.length} cards, at most ${DRAFT_DECK.maxExtra}.`);
+  if (deck.main.length < limits.minMain) errs.push(`Main Deck: ${deck.main.length} cards, at least ${limits.minMain}.`);
+  if (deck.extra.length > limits.maxExtra) errs.push(`Extra Deck: ${deck.extra.length} cards, at most ${limits.maxExtra}.`);
   const wrongMain = deck.main.filter((c) => isExtraDeckCard(getCard(c)));
   const wrongExtra = deck.extra.filter((c) => !isExtraDeckCard(getCard(c)));
   if (wrongMain.length) errs.push(`Extra Deck monsters in the Main Deck: ${[...new Set(wrongMain)].map((c) => getCard(c)?.name).join(", ")}.`);

@@ -78,6 +78,7 @@ Tre sezioni:
 - [ ] **Preset per provare i deck draft**: preset nelle rules senza limiti di deckbuilding; Main ed Extra Deck sullo stesso schermo e il Side nell'altra tab. Il deck viene tracciato durante il draft e si apre nel deck editor a fine draft; ogni pick va in Main o Side a seconda della tab aperta quando è stato scelto.
 - [ ] **Vista per bundle**: vista per bundle nel deck editor del draft.
 - [ ] **Artwork alternativi**: nel deck editor del draft si possono usare gli altri artwork di una carta che hai in collezione (attenzione alle carte con lo stesso nome che non sono la stessa carta, come Fallen of the White Dragon).
+- [ ] **Altri formati di draft**: oltre all'Helios Bundle Draft si possono creare e giocare contro i bot Cube Draft (round di pacchetti passati a sinistra e a destra), Sealed (si aprono i pacchetti e si costruisce il mazzo), Rochester Draft (un pacchetto alla volta scoperto, a serpentina), Winston Draft e Grid Draft (in due, contro un bot) e Rotisserie Draft (tutto il pool scoperto, a serpentina). Le modalità nuove usano un solo pool di carte singole, ogni carta esce una volta sola; nella scheda Settings del formato si scelgono i numeri (round, carte per pacchetto, pacchetti, pile, griglie, scelte) e i limiti del mazzo. Online per ora solo l'Helios Bundle Draft.
 
 ### Replay e spettatori
 - [ ] **Aggiungere funzionalità di replay**: la funzionalità di replay per partite fatte sia online che contro amici va aggiunta in primo luogo consentendo di vedere ed esportare sia come video che come codice replay di helios

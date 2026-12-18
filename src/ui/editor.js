@@ -384,12 +384,13 @@ export function openDeckPicker({ main, extra = [], side = [], picked = [], title
  * grigie e non si possono scegliere. Restituisce il codice o null.
  */
 export function openCardChooser({ main = [], extra = [], side = [], title, subtitle = "Click a card to choose it", filter = null }) {
-  return new Promise((resolve) => {
+  let finish = null;
+  const promise = new Promise((resolve) => {
     const layer = h("div.side-editor-layer");
     document.body.append(layer);
     const host = { root: layer, home() {}, onLeave: null };
     let done = false;
-    const finish = (code) => {
+    finish = (code) => {
       if (done) return;
       done = true;
       host.onLeave?.();
@@ -399,6 +400,9 @@ export function openCardChooser({ main = [], extra = [], side = [], title, subti
     const deck = { id: "choose", name: title, main: sortDeckPart(main), extra: sortDeckPart(extra), side: sortDeckPart(side) };
     showEditor(host, { embed: { deck, title, onDone: finish, view: { subtitle, choose: { filter, onPick: finish } } } });
   });
+  // .close() chiude la scelta dall'esterno senza carta (es. il tempo del turno è finito).
+  promise.close = () => finish?.(null);
+  return promise;
 }
 
 /**

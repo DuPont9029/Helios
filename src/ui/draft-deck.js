@@ -6,7 +6,7 @@
 import { h, clear, icon } from "./dom.js";
 import { toast, confirmModal, alertModal, openModal } from "./modal.js";
 import { loadDecks, saveDecks, emptyDeck, sortDeckPart } from "../deck/deck.js";
-import { getRun, storeRun, draftDeckErrors, sideErrors, runRecord, botMatches, allMatches, matchesLeft, standings, DRAFT_DECK } from "../draft/runs.js";
+import { getRun, storeRun, draftDeckErrors, sideErrors, runRecord, botMatches, allMatches, matchesLeft, standings, runDeckLimits } from "../draft/runs.js";
 import { playDraftMatch, playTournamentMatch } from "./play.js";
 import { openTournament } from "./draft-tour.js";
 import { backupRun } from "../net/tournament-store.js";
@@ -25,11 +25,11 @@ export async function editDraftDeck(run) {
   const binder = run.seats[run.me].binder;
   const out = await openPoolEditor({
     title: "Your draft deck",
-    subtitle: `Main ${DRAFT_DECK.minMain}+ · Extra max ${DRAFT_DECK.maxExtra} · the rest is your sideboard`,
+    subtitle: `Main ${runDeckLimits(run).minMain}+ · Extra max ${runDeckLimits(run).maxExtra} · the rest is your sideboard`,
     pool: poolOf(binder),
     binder,
     deck: run.deck,
-    validate: (d) => draftDeckErrors({ ...d, side: [] }, binder),
+    validate: (d) => draftDeckErrors({ ...d, side: [] }, binder, runDeckLimits(run)),
   });
   if (!out || out.surrendered) return false;
   run.deck = out;
@@ -94,7 +94,7 @@ export function showDraftDeck(app, runId) {
   }
 
   function renderStatus() {
-    const errs = draftDeckErrors(run.deck, binder);
+    const errs = draftDeckErrors(run.deck, binder, runDeckLimits(run));
     clear(statusEl).append(
       run.locked
         ? h("span.draft-status.ok", icon("lock"), " Deck locked since your first match: side between Duels")
@@ -106,7 +106,7 @@ export function showDraftDeck(app, runId) {
   }
 
   // Si può giocare: mazzo valido (al primo match si blocca).
-  const deckOk = () => !draftDeckErrors(run.deck, binder).length;
+  const deckOk = () => !draftDeckErrors(run.deck, binder, runDeckLimits(run)).length;
   const tourLine = h("p.muted.small.dd-tour-line");
 
   async function lockFirst(what) {
@@ -363,7 +363,7 @@ export function showDraftDeck(app, runId) {
   }
 
   function copyToDecks() {
-    const errs = draftDeckErrors(run.deck, binder);
+    const errs = draftDeckErrors(run.deck, binder, runDeckLimits(run));
     if (errs.length) return alertModal("Invalid deck", errs.join("\n"));
     const d = { ...emptyDeck(), name: `Limited · ${run.format.name}`, main: [...run.deck.main], extra: [...run.deck.extra], side: [...run.deck.side].slice(0, 15) };
     saveDecks([...loadDecks(), d]);

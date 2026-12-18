@@ -1,6 +1,7 @@
 // Formati di draft (Draft → editor): il pool curato dall'host e le sue regole, salvati nel browser.
-// Una modalità decide come si usa il pool; per ora c'è l'Helios Bundle Draft (round 1 bundle, round 2 carte singole,
-// vedi "Helios Bundle Draft — Implementation Guide.md"), le altre sono annunciate come "coming soon".
+// Una modalità decide come si usa il pool: l'Helios Bundle Draft (round 1 bundle, round 2 carte singole, vedi
+// "Helios Bundle Draft — Implementation Guide.md") e i formati di "Draft Format Description.md" (Cube, Sealed,
+// Rochester, Winston, Grid, Rotisserie), che usano solo le carte singole e i numeri di `settings`.
 //
 // Formato:
 //   { id, name, mode, version, updated,
@@ -8,7 +9,10 @@
 //                                                scadere del tempo e l'animazione quando si apre un pacchetto
 //     bundles:  [{ id, name, rarity, tags, main: [codici], extra: [codici] }]   round 1
 //     singles:  [{ id, code, rarity, tags }]                                    round 2
-//     rules:    [{ id, round, kind: "apart" | "atLeast" | "atMost", a?, b?, tag?, n? }]  regole dei pacchetti }
+//     rules:    [{ id, round, kind: "apart" | "atLeast" | "atMost", a?, b?, tag?, n? }]  regole dei pacchetti
+//     settings: { ... }                          solo nelle modalità diverse dal bundle: vedi MODE_SETTINGS }
+// Negli oggetti scelti "round" dice il tipo dell'oggetto (1 = bundle, 2 = carta singola), non il round del draft: le
+// modalità nuove hanno solo carte singole (round 2) e le loro regole dei pacchetti sono quelle del round 2.
 import { getCard, isExtraDeckCard } from "../data/db.js";
 import { mergeForSave, forgetItems } from "../data/sync-store.js";
 
@@ -19,15 +23,43 @@ export const PACK_SIZE = 15;
 export const BUNDLE_MIN_MAIN = 2;
 
 /** Modalità di draft: l'editor e (più avanti) il tavolo si adattano alla modalità del formato. */
+// players: [minimo, massimo] di posti al tavolo; rules: le regole dei pacchetti valgono; online: si gioca anche online.
 export const DRAFT_MODES = [
-  { id: "bundle", name: "H.B.D.", full: "Helios Bundle Draft", sub: "Helios Bundle Draft · round 1 bundles, round 2 single cards · 15 + 15 picks", available: true },
-  { id: "cube", name: "Cube Draft", sub: "Three rounds of single cards from your cube", available: false },
-  { id: "sealed", name: "Sealed", sub: "Open packs, build a deck from what you get", available: false },
-  { id: "rochester", name: "Rochester Draft", sub: "Packs opened face-up on the table", available: false },
-  { id: "winston", name: "Winston Draft", sub: "Two players, piles that grow until someone takes them", available: false },
-  { id: "grid", name: "Grid Draft", sub: "Take a row or a column of a 3×3 grid", available: false },
+  { id: "bundle", name: "H.B.D.", full: "Helios Bundle Draft", sub: "Helios Bundle Draft · round 1 bundles, round 2 single cards · 15 + 15 picks", available: true, players: [2, 12], rules: true, online: true },
+  { id: "cube", name: "Cube Draft", sub: "Rounds of single-card packs passed around the table (left, right, left…)", available: true, players: [2, 12], rules: true },
+  { id: "sealed", name: "Sealed", sub: "Open your packs and build a deck from what you get: no picks", available: true, players: [2, 12], rules: true },
+  { id: "rochester", name: "Rochester Draft", sub: "One pack at a time, face-up for everyone, picked in snake order", available: true, players: [2, 12], rules: true },
+  { id: "winston", name: "Winston Draft", sub: "Two players, face-down piles that grow until someone takes them", available: true, players: [2, 2] },
+  { id: "grid", name: "Grid Draft", sub: "Two players, take a row or a column of a 3×3 grid", available: true, players: [2, 2] },
+  { id: "rotisserie", name: "Rotisserie Draft", sub: "The whole pool face-up, picked one card at a time in snake order", available: true, players: [2, 12] },
 ];
 export const modeOf = (id) => DRAFT_MODES.find((m) => m.id === id) ?? DRAFT_MODES[0];
+
+/**
+ * Numeri delle modalità nuove, scelti dal creatore del formato: [chiave, etichetta, minimo, massimo] e i default.
+ * minMain / maxExtra: limiti del mazzo (il bundle usa DRAFT_DECK di runs.js: Main 30+, Extra al massimo 15).
+ */
+export const MODE_SETTINGS = {
+  cube: { fields: [["rounds", "Rounds", 1, 6], ["packSize", "Cards per pack", 5, 30]], defaults: { rounds: 3, packSize: 15, minMain: 40, maxExtra: 15 } },
+  sealed: { fields: [["packs", "Packs per player", 1, 12], ["packSize", "Cards per pack", 5, 30]], defaults: { packs: 6, packSize: 15, minMain: 30, maxExtra: 15 } },
+  rochester: { fields: [["rounds", "Rounds (each player opens one pack per round)", 1, 6], ["packSize", "Cards per pack", 5, 30]], defaults: { rounds: 3, packSize: 15, minMain: 40, maxExtra: 15 } },
+  winston: { fields: [["cards", "Cards in the draft", 15, 300], ["piles", "Piles", 2, 5]], defaults: { cards: 90, piles: 3, minMain: 40, maxExtra: 15 } },
+  grid: { fields: [["grids", "Grids (9 cards each)", 2, 40]], defaults: { grids: 18, minMain: 40, maxExtra: 15 } },
+  rotisserie: { fields: [["picks", "Picks per player", 5, 120]], defaults: { picks: 45, minMain: 40, maxExtra: 15 } },
+};
+export const DECK_FIELDS = [["minMain", "Main Deck: at least", 10, 60], ["maxExtra", "Extra Deck: at most", 0, 30]];
+
+/** Numeri della modalità del formato (con i default per quelli che mancano); null per il bundle. */
+export function modeSettings(f) {
+  const m = MODE_SETTINGS[f?.mode];
+  return m ? { ...m.defaults, ...(f.settings ?? {}) } : null;
+}
+
+/** Limiti del mazzo del formato: { minMain, maxExtra }. */
+export function deckLimits(f) {
+  const s = modeSettings(f);
+  return s ? { minMain: s.minMain, maxExtra: s.maxExtra } : { minMain: 30, maxExtra: 15 };
+}
 
 /** Rarità di partenza di un formato nuovo (il creatore le cambia, aggiunge e toglie come vuole). */
 export const DEFAULT_RARITIES = [
@@ -57,6 +89,7 @@ export function newFormat(mode = "bundle", name = "New Draft") {
     bundles: [],
     singles: [],
     rules: [],
+    ...(MODE_SETTINGS[mode] ? { settings: { ...MODE_SETTINGS[mode].defaults } } : {}),
   };
 }
 
@@ -164,13 +197,15 @@ export function cleanFormat(f) {
     if (!r || !RULE_KINDS[r.kind]) return [];
     const base = { id: str(r.id, 20) || newId(), round: r.round === 2 ? 2 : 1, kind: r.kind };
     if (r.kind === "apart") return [{ ...base, a: str(r.a, 20), b: str(r.b, 20) }];
-    return [{ ...base, tag: str(r.tag, 30).trim(), n: Math.max(0, Math.min(PACK_SIZE, Math.round(+r.n) || 0)) }];
+    return [{ ...base, tag: str(r.tag, 30).trim(), n: Math.max(0, Math.min(30, Math.round(+r.n) || 0)) }];
   });
+  const mode = DRAFT_MODES.some((m) => m.id === f.mode) ? f.mode : "bundle";
+  const settings = cleanSettings(mode, f.settings);
   // Versioni del cube: rev = versione attuale, history = versioni precedenti congelate, parent = da quale formato
   // (e versione) è stato fatto un fork. Il contenuto delle versioni passa dalla stessa pulizia.
   const content = (d) => {
-    const c = d && typeof d === "object" ? cleanFormat({ ...d, id: "x", name: "x", history: null, parent: null }) : null;
-    return c ? { rarities: c.rarities, bundles: c.bundles, singles: c.singles, rules: c.rules } : null;
+    const c = d && typeof d === "object" ? cleanFormat({ ...d, id: "x", name: "x", mode, history: null, parent: null }) : null;
+    return c ? { rarities: c.rarities, bundles: c.bundles, singles: c.singles, rules: c.rules, ...(c.settings ? { settings: c.settings } : {}) } : null;
   };
   const rev = Number.isInteger(f.rev) && f.rev > 0 ? f.rev : 1;
   const history = (Array.isArray(f.history) ? f.history : [])
@@ -181,7 +216,7 @@ export function cleanFormat(f) {
   return {
     id: str(f.id, 20) || newId(),
     name: str(f.name, 60) || "Draft",
-    mode: DRAFT_MODES.some((m) => m.id === f.mode) ? f.mode : "bundle",
+    mode,
     version: FORMAT_VERSION,
     updated: Number.isFinite(f.updated) ? f.updated : Date.now(),
     rev,
@@ -191,13 +226,27 @@ export function cleanFormat(f) {
     bundles,
     singles,
     rules,
+    ...(settings ? { settings } : {}),
   };
+}
+
+/** Numeri della modalità: interi nei limiti di MODE_SETTINGS e DECK_FIELDS (null per il bundle). */
+function cleanSettings(mode, v) {
+  const m = MODE_SETTINGS[mode];
+  if (!m) return null;
+  const src = v && typeof v === "object" ? v : {};
+  const out = {};
+  for (const [key, , min, max] of [...m.fields, ...DECK_FIELDS]) {
+    const n = Math.round(+src[key]);
+    out[key] = Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : m.defaults[key];
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------- versioni e fork
 
 /** Contenuto di una versione del cube (senza nome, id e storia). */
-export const formatContent = (f) => ({ rarities: f.rarities, bundles: f.bundles, singles: f.singles, rules: f.rules });
+export const formatContent = (f) => ({ rarities: f.rarities, bundles: f.bundles, singles: f.singles, rules: f.rules, ...(f.settings ? { settings: f.settings } : {}) });
 
 /**
  * Impronta del contenuto (16 cifre esadecimali): identifica una versione precisa del cube, anche tra computer diversi
@@ -209,6 +258,8 @@ export function formatHash(f) {
     r: c.rarities.map((r) => r.id),
     b: c.bundles.map((b) => [b.id, b.rarity, [...b.main].sort(), [...b.extra].sort()]),
     s: c.singles.map((x) => [x.id, x.code, x.rarity]),
+    // Solo le modalità nuove hanno i numeri: le impronte dei formati bundle restano quelle di prima.
+    ...(c.settings ? { m: [f.mode, c.settings] } : {}),
   });
   let h1 = 0x811c9dc5;
   let h2 = 0x01000193 ^ text.length;
@@ -295,8 +346,9 @@ export function formatDiff(a, b) {
     removed: a.rarities.filter((r) => !b.rarities.some((x) => x.id === r.id)).map((r) => r.name),
   };
   const rulesChanged = JSON.stringify(a.rules) !== JSON.stringify(b.rules);
-  const empty = !bundles.added.length && !bundles.removed.length && !bundles.changed.length && !sAdded.length && !sRemoved.length && !sRarity.length && !rarities.added.length && !rarities.removed.length && !rulesChanged;
-  return { bundles, singles: { added: sAdded, removed: sRemoved, rarity: sRarity }, rarities, rulesChanged, empty };
+  const settingsChanged = JSON.stringify(a.settings ?? null) !== JSON.stringify(b.settings ?? null);
+  const empty = !bundles.added.length && !bundles.removed.length && !bundles.changed.length && !sAdded.length && !sRemoved.length && !sRarity.length && !rarities.added.length && !rarities.removed.length && !rulesChanged && !settingsChanged;
+  return { bundles, singles: { added: sAdded, removed: sRemoved, rarity: sRarity }, rarities, rulesChanged, settingsChanged, empty };
 }
 
 // ---------------------------------------------------------------- oggetti dei due round
