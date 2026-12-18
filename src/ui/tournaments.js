@@ -21,6 +21,8 @@ import { hasUsername } from "../prize/arbiters.js";
 import { prizeUnlocked } from "../prize/unlock.js";
 import { verifiedName, provisionalName } from "../net/names.js";
 import { reviewArbiters } from "../prize/duty.js";
+import { askPayout, escrowPanel, cancelPrizeTour } from "../prize/escrow-ui.js";
+import { escrowOf, onEscrow } from "../prize/escrow-run.js";
 
 const STRUCTURES = {
   swiss: "Swiss rounds + top cut",
@@ -183,6 +185,8 @@ export function showTournament(app, codeIn, { draw = false } = {}) {
   }
   const ctl = active;
   app.onLeave = () => {};
+  // Depositi dei tornei a premi: si ridisegna a ogni giro (finché la pagina è aperta).
+  const offEscrow = onEscrow(() => (page.isConnected ? render() : offEscrow()));
 
   const T = () => ctl.tour;
   // Tornei a premi: tutti con uno username verificato (contro gli account falsi). verif: pk → nome verificato o null.
@@ -213,7 +217,7 @@ export function showTournament(app, codeIn, { draw = false } = {}) {
     const hidden = !!prizeOf(t?.info) && !prizeUnlocked();
     if (hidden) t = null;
     // Si ridisegna solo se qualcosa è cambiato (la presenza arriva ogni pochi secondi: niente clic persi).
-    const sig = JSON.stringify([ctl.records.length, ctl.records.reduce((a, r) => Math.max(a, r.at ?? 0), 0), [...ctl.presence].map(([k, p]) => k + p.busy), ctl.status, ctl.busy, ctl.synced, tab, Math.floor(Date.now() / 30000), !!local()?.deck]);
+    const sig = JSON.stringify([ctl.records.length, ctl.records.reduce((a, r) => Math.max(a, r.at ?? 0), 0), [...ctl.presence].map(([k, p]) => k + p.busy), ctl.status, ctl.busy, ctl.synced, tab, Math.floor(Date.now() / 30000), !!local()?.deck, escrowOf(code)?.at]);
     if (!force && sig === lastSig) return;
     lastSig = sig;
     clear(head).append(
@@ -227,7 +231,8 @@ export function showTournament(app, codeIn, { draw = false } = {}) {
     if (local()) saveMyTour({ ...local(), name: t.info.name });
     const status = ctl.status ? h("div.tour-status", icon("sync"), ctl.status) : null;
     if (isPrize()) checkNames([t.host, ...t.regs.keys(), ...t.players, ...(t.arbiters?.list.map((a) => a.pk) ?? [])]);
-    const prize = prizePanel(t, { counted: t.start ? t.players.length : [...t.regs.keys()].filter((pk) => !noName(pk)).length, isHost: isHost(), me, online: (pk) => ctl.online(pk), draw: drawArbiters, verified: (pk) => verif.get(pk) });
+    const escrow = isPrize() ? escrowPanel(t, { code, me, isHost: isHost(), cancel: () => cancelPrizeTour(ctl.publish) }) : null;
+    const prize = prizePanel(t, { escrow, counted: t.start ? t.players.length : [...t.regs.keys()].filter((pk) => !noName(pk)).length, isHost: isHost(), me, online: (pk) => ctl.online(pk), draw: drawArbiters, verified: (pk) => verif.get(pk) });
     if (t.state?.done && prize) reviewArbiters(code, t, ctl.records).catch(() => {});
     if (!t.start) return clear(body).append(...[status, prize, ...registration(t)].filter(Boolean));
     clear(body).append(...[status, prize, ...started(t)].filter(Boolean));
@@ -283,6 +288,12 @@ export function showTournament(app, codeIn, { draw = false } = {}) {
     if (isPrize() && verif.get(T().host) === null) return alertModal("Not a valid prize tournament", "The organizer has no verified username.");
     const decks = loadDecks();
     if (!decks.length) return alertModal("No Decks", "Build a Deck first.");
+    // A premi: l'indirizzo per premi e rimborsi (la quota si manda dopo, al portafoglio multifirma).
+    let payout = null;
+    if (isPrize()) {
+      payout = await askPayout(prizeOf(T().info).entry);
+      if (!payout) return;
+    }
     const picked = await openDeckBoxChooser({ decks, max: 1, title: "Choose your Deck", subtitle: "Main, Extra and Side are locked for the whole tournament", label: "Your Deck" });
     if (!picked?.length) return;
     const d = decks[picked[0]];
@@ -293,7 +304,7 @@ export function showTournament(app, codeIn, { draw = false } = {}) {
     const salt = newSalt();
     const hash = await deckHash(list, salt);
     saveMyTour({ ...(local() ?? { code, joined: Date.now() }), name: T().info.name, host: isHost(), deck: { name: d.name, list, salt } });
-    await ctl.publish({ type: "reg", id: "me", name: settings.name, hash });
+    await ctl.publish({ type: "reg", id: "me", name: settings.name, hash, ...(payout ? { payout } : {}) });
     toast(`Registered with ${d.name}`);
     if (isHost() && T().info.public) publishListing(code, listingOf(T().info, T().regs.size)).catch(() => {});
   }
@@ -316,12 +327,21 @@ export function showTournament(app, codeIn, { draw = false } = {}) {
       left = regs.filter((_, i) => !ok[i]);
       regs = regs.filter((_, i) => ok[i]);
       if (regs.length < MIN_PLAYERS) return alertModal("Not enough players", `Only ${regs.length} registered players have a username: at least ${MIN_PLAYERS} are needed.`);
+      // Solo chi ha la quota confermata (dagli arbitri); gli altri riavranno quello che hanno mandato.
+      const view = escrowOf(code)?.view;
+      if (!view) return alertModal("Deposits not loaded yet", "Wait a few seconds for the deposits to load, then try again.");
+      const paid = regs.filter((r) => view.depOk(r.pk));
+      left.push(...regs.filter((r) => !view.depOk(r.pk)).map((r) => ({ ...r, unpaid: true })));
+      regs = paid;
+      if (regs.length < MIN_PLAYERS) return alertModal("Not enough deposits", `Only ${regs.length} players have a confirmed deposit: at least ${MIN_PLAYERS} are needed.`);
     }
     const players = regs.slice(0, t.info.maxPlayers);
     const rounds = t.info.structure === "swiss" ? t.info.rounds || swissRounds(players.length) : 0;
     const cut = Math.min(t.info.topCut, players.length);
     const what = t.info.structure === "swiss" ? `${rounds} Swiss rounds${cut ? `, then a top ${cut}` : ""}` : STRUCTURES[t.info.structure];
-    const without = left.length ? ` Left out without a username: ${left.map((r) => nameOf(r.pk)).join(", ")}.` : "";
+    const noUser = left.filter((r) => !r.unpaid);
+    const unpaid = left.filter((r) => r.unpaid);
+    const without = (noUser.length ? ` Left out without a username: ${noUser.map((r) => nameOf(r.pk)).join(", ")}.` : "") + (unpaid.length ? ` Left out without a confirmed deposit (refunded): ${unpaid.map((r) => nameOf(r.pk)).join(", ")}.` : "");
     if (!(await confirmModal("Start the tournament?", `${players.length} players, ${what}. Registrations close: nobody can join or change Deck.${without}`, "Start", "Cancel"))) return;
     const names = Object.fromEntries(players.map((r) => [r.pk, r.name]));
     await ctl.publish({ type: "start", id: "start", players: players.map((r) => r.pk), names, seed: tourSeed(code, players.map((r) => r.pk)) });

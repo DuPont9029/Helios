@@ -42,6 +42,8 @@ export default defineConfig(({ mode }) => {
     // Il file singolo mette la sua CSP (con l'impronta dello script incorporato).
     plugins: standalone ? [] : [cspPlugin],
     publicDir: standalone ? false : "public",
+    // monero-ts (tornei a premi) è scritto anche per Node: assert gli serve davvero, il resto (fs, http…) no.
+    resolve: { alias: { assert: new URL("./src/prize/assert-shim.js", import.meta.url).pathname } },
     // Da file:// Chrome non avvia i worker "module" creati da un blob: nel file singolo il worker è classico (iife).
     worker: standalone ? { format: "iife", rollupOptions: single } : { format: "es" },
     build: {
@@ -56,6 +58,9 @@ export default defineConfig(({ mode }) => {
       proxy: {
         "/ws": { target: "ws://localhost:8787", ws: true },
         "/api": { target: "http://localhost:8787" },
+        // Tornei a premi in prova: i nodi pubblici di stagenet non permettono le richieste dal browser (CORS), quindi
+        // in sviluppo le chiamate del nodo Monero (alla radice: il portafoglio non accetta un percorso) passano di qui.
+        "^/(json_rpc|get_[a-z_]+|[a-z_]+\\.bin|sendrawtransaction|getheight|getinfo)$": { target: "http://node.monerodevs.org:38089", changeOrigin: true },
       },
     },
   };

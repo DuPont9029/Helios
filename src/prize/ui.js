@@ -70,7 +70,12 @@ export function prizeSettingsBox(redraw) {
     h(
       "label.field",
       h("span", `Monero node (${PRIZE_NET})`),
-      h("input.input", { value: settings.xmrPrizeNode ?? "", placeholder: "Empty = public nodes", "data-no-unlock": "", oninput: (e) => (settings.xmrPrizeNode = e.target.value.trim()) })
+      h("input.input", { value: settings.xmrPrizeNode ?? "", placeholder: import.meta.env.DEV ? "Empty = the dev server proxy" : "A node that allows browser requests (CORS)", "data-no-unlock": "", oninput: (e) => (settings.xmrPrizeNode = e.target.value.trim()) })
+    ),
+    h(
+      "label.field",
+      h("span", `Address for prizes, refunds and arbiter fees (${PRIZE_NET})`),
+      h("input.input", { value: settings.xmrPrizePayout ?? "", placeholder: "Empty = the address from your profile words", "data-no-unlock": "", oninput: (e) => (settings.xmrPrizePayout = e.target.value.trim()) })
     ),
     h(
       "button.btn.small.ghost",
@@ -226,6 +231,6 @@ export function prizePanel(t, ctx) {
       : h("div.prize-arbiters", h("span.tour-warn", icon("hourglass_top"), " The arbiters are not drawn yet: registration opens after the draw."), ctx.isHost ? h("button.btn.small.primary", { onclick: ctx.draw }, icon("casino"), " Draw the arbiters") : null),
     hostNoName ? h("p.prize-warn", icon("badge"), " The organizer has no verified username: this prize tournament is not valid.") : null,
     iAmArbiter ? h("p.prize-warn", icon("gavel"), " You are an arbiter of this tournament: keep Helios open until the end.") : null,
-    h("p.muted.small", "Deposits and payouts come in the next step of the prize tournaments: for now registration does not move any XMR.")
+    ctx.escrow ?? null
   );
 }

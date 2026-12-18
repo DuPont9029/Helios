@@ -399,7 +399,13 @@ async function boot() {
     // In duello la presenza porta le chiavi per guardarlo (solo gli amici la leggono, vedi net/spectate.js).
     startSocial({ status: () => (inDuel() ? "duel" : "online"), watch: () => app.current?.broadcast?.info() ?? null });
     // Tornei a premi (nascosti): inviti agli arbitri e tornei da arbitrare, solo per chi li ha sbloccati.
-    if (prizeUnlocked()) import("./prize/ui.js").then((m) => m.setupArbiterInvites()).then(() => import("./prize/duty.js")).then((m) => m.startDuty());
+    if (prizeUnlocked())
+      import("./prize/ui.js")
+        .then((m) => m.setupArbiterInvites())
+        .then(() => import("./prize/duty.js"))
+        .then((m) => m.startDuty())
+        .then(() => import("./prize/escrow-run.js"))
+        .then((m) => m.startEscrow());
     // scheda del giocatore: i dati mancanti si prendono da quella pubblicata, poi la si ripubblica se è diversa
     // (net/public-profile.js: un altro browser con lo stesso profilo non la svuota più)
     import("./net/public-profile.js").then((m) => setTimeout(() => m.syncOwnProfile().catch(() => {}), 4000));
