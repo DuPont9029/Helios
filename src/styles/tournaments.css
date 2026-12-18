@@ -1,0 +1,42 @@
+/* Tornei TCG/OCG (ui/tournaments.js) */
+.tour-page { gap: 14px; }
+.tour-page .page-head { display: flex; align-items: center; gap: 12px; }
+.tour-page .grow { flex: 1; }
+.tour-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.tour-section { display: flex; flex-direction: column; gap: 8px; }
+.tour-section-head { display: flex; align-items: center; gap: 10px; }
+.tour-list { display: flex; flex-direction: column; gap: 6px; }
+.tour-tile { display: flex; align-items: center; gap: 10px; padding: 10px 12px; background: var(--panel-2); border: 1px solid var(--line); }
+.tour-tile-info { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+.tour-body { display: flex; flex-direction: column; gap: 12px; }
+.tour-status { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; }
+.tour-warn { display: flex; align-items: center; gap: 6px; color: var(--star); font-size: 13px; }
+.tour-players { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 6px; }
+.tour-player { display: flex; align-items: center; gap: 8px; padding: 6px 10px; background: var(--panel-2); border: 1px solid var(--line); }
+.tour-player.me { border-color: var(--accent); }
+.tour-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--line-strong); flex: none; }
+.tour-dot.on { background: #3ddc84; box-shadow: 0 0 6px #3ddc84; }
+.tour-me { display: flex; flex-direction: column; gap: 8px; padding: 12px; background: var(--panel-2); border: 1px solid var(--line); }
+.tour-me.active { border-color: var(--accent); box-shadow: 0 0 18px rgba(56, 198, 255, 0.15); }
+.tour-me-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.tour-me-head b { font-size: 18px; }
+.tour-time { display: inline-flex; align-items: center; gap: 4px; font: 700 14px var(--mono); color: var(--star); }
+.tour-winner { display: flex; align-items: center; gap: 8px; padding: 12px; font-size: 18px; color: var(--star); border: 1px solid var(--star); background: rgba(255, 197, 46, 0.06); }
+.tour-disputes { display: flex; flex-direction: column; gap: 6px; padding: 10px; border: 1px solid var(--danger); }
+.tour-dispute { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.tour-table { width: 100%; border-collapse: collapse; font-size: 14px; }
+.tour-table th, .tour-table td { text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--line); }
+.tour-table th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; }
+.tour-table tr.me td { color: var(--accent); }
+.tour-table tr.dropped td { opacity: 0.5; }
+.tour-bracket { display: flex; flex-direction: column; gap: 16px; overflow-x: auto; }
+.tour-bracket-cols { display: flex; gap: 16px; align-items: center; }
+.tour-bracket-col { display: flex; flex-direction: column; gap: 10px; min-width: 190px; }
+.tour-match { display: flex; flex-direction: column; gap: 2px; padding: 6px; background: var(--panel-2); border: 1px solid var(--line); }
+.tour-match.mine { border-color: var(--accent); }
+.tour-slot { padding: 3px 6px; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tour-slot.win { color: #3ddc84; font-weight: 700; }
+.tour-slot.me span { text-decoration: underline; }
+.tour-page h1 { min-width: 0; }
+.tour-page h1 .page-sub { display: block; margin-top: 2px; font: 600 12px var(--mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+.tour-kick { margin-left: auto; }

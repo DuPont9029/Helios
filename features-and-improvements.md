@@ -99,6 +99,7 @@ Tre sezioni:
 
 ### Online e formati
 - [ ]  **Banlist custom**: supporto alle banlist personalizzate (da aggiungere insieme al drafting).
+- [ ] **Tornei TCG/OCG**: Online Duel → Tournaments. Torneo con i propri mazzi, da 4 a 64 giocatori: turni svizzeri (numero dalla tabella ufficiale o scelto dall'host) con top 8/top 4/nessun top cut, eliminazione diretta o doppia eliminazione. Iscrizione con un codice o dall'elenco dei tornei pubblici; decklist (Main, Extra, Side) bloccata all'iscrizione e controllata con la banlist, sui relay va solo la sua impronta; a ogni partita l'avversario la verifica e controlla che il mazzo giocato venga da quella (side solo tra le carte registrate). Abbinamenti deterministici dal codice e dalle chiavi degli iscritti, spareggi OMW% e OOMW%, bye = vittoria 2-0. Risultati mandati da tutti e due i giocatori; se sono diversi decide l'organizzatore; un risultato solo vale dopo 10 minuti; avversario assente da 10 minuti = vittoria. Tempo del turno facoltativo (solo svizzera: a tempo scaduto conta il punteggio in game, pari = pareggio da 1 punto). Ritiro (drop), l'organizzatore può togliere un iscritto prima dell'inizio. L'organizzatore è scritto nel codice del torneo (16 caratteri): nessun altro può farsi passare per lui.
 
 ### Account management
 - [ ] **Creare account crypto**: ogni utente ha un account generato con un trng di 24 words le prime 12 andranno poi a costituire 

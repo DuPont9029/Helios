@@ -60,7 +60,7 @@ const BUILTIN_PRESETS = [
 ];
 const userPresets = () => (Array.isArray(settings.gamePresets) ? settings.gamePresets.filter((p) => p?.name && p.values) : []);
 
-function optionsForm({ host = true } = {}) {
+export function optionsForm({ host = true } = {}) {
   const mode = h("select.select", Object.entries(DUEL_MODES).map(([k, m]) => h("option", { value: k }, m.label)));
   // Con "Custom banlists…" per crearne e modificarne (ui/banlists.js).
   const banlist = banlistSelect("select");
@@ -490,6 +490,16 @@ async function playMatch(app, match, old = null) {
   let side = null;
   let conceded = null;
   const opponentConceded = new Promise((resolve) => match.mux.on("concede", () => resolve((conceded = true))));
+  // Torneo TCG/OCG: tempo del turno finito (qui o dall'avversario), nessun duello in più.
+  let timeIsUp = false;
+  const opponentTimeUp = new Promise((resolve) => match.mux.on("timeup", () => resolve((timeIsUp = true))));
+  const endByTime = () => {
+    side?.close({ surrendered: false, opponent: true });
+    match.series.over = true;
+    const [a, b] = match.series.wins;
+    old?.concludeMatch({ won: a > b, why: a === b ? "Time: the Match is a draw" : "Time: the Match ends with the Game score" });
+    return null;
+  };
   // Torneo Limited: chi si arrende perde la partita anche nel punteggio (il risultato va in classifica).
   const forfeit = (iWin) => {
     if (!match.limited) return;
@@ -502,13 +512,18 @@ async function playMatch(app, match, old = null) {
     old?.concludeMatch({ won: true, why: "Your opponent surrendered the match" });
     return null;
   };
+  if (nextGame && match.timeUp?.()) {
+    match.mux.send({ t: "timeup" });
+    return endByTime();
+  }
   if (nextGame) {
     const opts = match.host ? match.options : match.lastOptions;
     // Torneo Limited: side nel deck builder del pool, con Main ed Extra Deck della stessa dimensione.
     side = match.sideEditor
       ? match.sideEditor(match.deck, match.series.game)
       : openSideEditor(match.deck, { banlist: opts?.banlist, allowUnofficial: opts?.allowUnofficial, pointCap: opts?.pointCap, noLimits: opts?.noLimits, game: match.series.game });
-    const d = await Promise.race([side, opponentConceded.then(() => ({ opponent: true }))]);
+    const d = await Promise.race([side, opponentConceded.then(() => ({ opponent: true })), opponentTimeUp.then(() => ({ time: true }))]);
+    if (d?.time || timeIsUp) return endByTime();
     if (d?.opponent || conceded) return endByConcede();
     if (d?.surrendered) {
       match.mux.send({ t: "concede" });
@@ -535,8 +550,11 @@ async function playMatch(app, match, old = null) {
       iFirst,
       // Mentre l'avversario fa il side deck il suo "hello" può tardare.
       helloTimeout: nextGame || old ? 15 * 60 * 1000 : undefined,
+      extraHello: match.extraHello,
+      checkHello: match.checkHello,
     });
-    result = await Promise.race([talk, opponentConceded.then(() => null)]);
+    result = await Promise.race([talk, opponentConceded.then(() => null), opponentTimeUp.then(() => null)]);
+    if (!result && timeIsUp && match.series) return endByTime();
     if (!result) return endByConcede();
   } catch (err) {
     toss.lost?.close();
@@ -615,7 +633,7 @@ function showPlayerInfo(session, opponentPk, opponentAvatar = "") {
  * best of del torneo), mazzi dal pool, side nel deck builder del pool. onDone({ wins: [mie, sue], won }) a partita
  * finita; null se è stata interrotta senza un vincitore. Chi esce a metà perde, chi resta vince.
  */
-export async function playTournamentMatch(app, { link, host, deck, bestOf, sideEditor, onDone }) {
+export async function playTournamentMatch(app, { link, host, deck, bestOf, sideEditor, onDone, options = null, timeUp = null, extraHello = null, checkHello = null }) {
   const mux = new LinkMux(link);
   let reported = false;
   const report = (session) => {
@@ -639,7 +657,11 @@ export async function playTournamentMatch(app, { link, host, deck, bestOf, sideE
     limited: true,
     sideEditor,
     onExit: (session) => report(session),
-    options: host ? { mode: "MR5", flags: String(DUEL_MODES.MR5.flags), lp: 8000, hand: 5, draw: 1, banlist: null, timer: "omega", bestOf, allowUnofficial: true, limited: true } : undefined,
+    // Torneo TCG/OCG: le regole del torneo (options), il limite di tempo del turno e la decklist registrata.
+    options: host ? options ?? { mode: "MR5", flags: String(DUEL_MODES.MR5.flags), lp: 8000, hand: 5, draw: 1, banlist: null, timer: "omega", bestOf, allowUnofficial: true, limited: true } : undefined,
+    timeUp,
+    extraHello,
+    checkHello,
   };
   try {
     await playMatch(app, match);
