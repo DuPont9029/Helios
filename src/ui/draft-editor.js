@@ -1,6 +1,6 @@
 // Draft: la pagina con i formati di draft dell'host e l'editor (ispirato a CubeCobra). Un formato ha una modalità
-// (per ora l'Helios Bundle Draft), le rarità decise dal creatore, il pool dei due round e le regole dei pacchetti.
-// Il gioco vero e proprio (tavolo, bot, partite) arriva nelle fasi successive.
+// (Helios Bundle Draft, Cube, Sealed, Rochester, Winston, Grid, Rotisserie), le rarità decise dal creatore, il pool
+// (i due round del bundle, solo carte singole nelle altre modalità), le regole dei pacchetti e i numeri della modalità.
 import { h, clear, icon, download, pickFile, dragAutoScroll } from "./dom.js";
 import { openModal, confirmModal, alertModal, toast } from "./modal.js";
 import { cardFace } from "./card.js";
@@ -9,9 +9,9 @@ import { getCard, isExtraDeckCard } from "../data/db.js";
 import {
   DRAFT_MODES, BUNDLE_MIN_MAIN, RULE_KINDS, PACK_SIZE, modeOf, newFormat, newBundle, newSingle, newId,
   loadFormats, storeFormat, deleteFormat, exportFormat, importFormat, roundItems, rarityOf, allTags, misplaced, bundleCover,
-  newVersion, forkFormat, formatDiff, formatContent, formatHash,
+  newVersion, forkFormat, formatDiff, formatContent, formatHash, MODE_SETTINGS, DECK_FIELDS, modeSettings,
 } from "../draft/format.js";
-import { makePack, formatErrors, readiness, ruleText } from "../draft/packs.js";
+import { makePack, dealPacks, formatErrors, readiness, ruleText } from "../draft/packs.js";
 import { loadRuns, deleteRun, runRecord, storeRun } from "../draft/runs.js";
 import { openBotDraftSetup } from "./draft-table.js";
 import { liveDraft, rejoinDraft, forgetLiveDraft } from "./draft-online.js";
@@ -62,7 +62,7 @@ export function showDraft(app) {
         "div.draft-format-info",
         h("b.draft-format-name", f.name),
         h("span.muted.small", mode.name),
-        h("span.small", `v${f.rev ?? 1}${f.parent ? ` · fork of ${f.parent.name}` : ""} · ${f.bundles.length} bundles · ${f.singles.length} singles · ${f.rarities.length} rarities`),
+        h("span.small", `v${f.rev ?? 1}${f.parent ? ` · fork of ${f.parent.name}` : ""} · ${f.mode === "bundle" ? `${f.bundles.length} bundles · ${f.singles.length} singles` : `${f.singles.length} cards`} · ${f.rarities.length} rarities`),
         status
       ),
       h(
@@ -251,7 +251,10 @@ export function showDraftEditor(app, original, { isNew = false } = {}) {
   const f = structuredClone(original);
   let saved = isNew ? "" : JSON.stringify(f);
   const dirty = () => JSON.stringify(f) !== saved;
-  let tab = "bundles";
+  const bundleMode = f.mode === "bundle";
+  const mode = modeOf(f.mode);
+  // Modalità nuove: un solo pool di carte singole (le regole dei pacchetti sono quelle del round 2).
+  let tab = bundleMode ? "bundles" : "singles";
 
   const rarityLabel = (id) => {
     const r = rarityOf(f, id);
@@ -397,22 +400,24 @@ export function showDraftEditor(app, original, { isNew = false } = {}) {
   // ------------------------------------------------------------ schede
   const tabsEl = h("div.draft-tabs");
   const body = h("div.draft-body");
+  const hasPacks = ["bundle", "cube", "sealed", "rochester"].includes(f.mode);
   const TABS = [
-    ["bundles", () => `Round 1 · Bundles (${f.bundles.length})`],
-    ["singles", () => `Round 2 · Singles (${f.singles.length})`],
+    bundleMode ? ["bundles", () => `Round 1 · Bundles (${f.bundles.length})`] : null,
+    ["singles", () => (bundleMode ? `Round 2 · Singles (${f.singles.length})` : `Cards (${f.singles.length})`)],
     ["rarities", () => `Rarities (${f.rarities.length})`],
-    ["rules", () => `Pack rules (${f.rules.length})`],
-    ["sample", () => "Sample pack"],
+    mode.rules ? ["rules", () => `Pack rules (${f.rules.length})`] : null,
+    hasPacks ? ["sample", () => "Sample pack"] : null,
+    bundleMode ? null : ["settings", () => "Settings"],
     ["versions", () => `Versions (v${f.rev ?? 1})`],
     ["stats", () => "Stats"],
-  ];
+  ].filter(Boolean);
   function renderTabs() {
     clear(tabsEl).append(
       ...TABS.map(([key, label]) => h(`button.draft-tab${tab === key ? ".on" : ""}`, { onclick: () => { tab = key; renderTabs(); render(); } }, label()))
     );
   }
   function render() {
-    clear(body).append(...({ bundles: bundlesView, singles: singlesView, rarities: raritiesView, rules: rulesView, sample: sampleView, versions: versionsView, stats: statsView })[tab]().filter(Boolean));
+    clear(body).append(...({ bundles: bundlesView, singles: singlesView, rarities: raritiesView, rules: rulesView, sample: sampleView, settings: settingsView, versions: versionsView, stats: statsView })[tab]().filter(Boolean));
   }
   const update = () => {
     changed();
@@ -533,10 +538,10 @@ export function showDraftEditor(app, original, { isNew = false } = {}) {
         "div.draft-toolbar",
         h("button.btn.primary", { onclick: () => editSingles() }, icon("library_add"), " Add or move cards"),
         search,
-        h("span.muted.small", "One pick = one card. Click a card for its rarity and tags, or drag it onto another rarity.")
+        h("span.muted.small", bundleMode ? "One pick = one card. Click a card for its rarity and tags, or drag it onto another rarity." : "Every card of the pool comes out once (add more copies to have them more than once). Click a card for its rarity and tags, or drag it onto another rarity.")
       ),
       f.singles.length && !shown.length ? h("p.muted.draft-empty", "No card matches the search.") : null,
-      !f.singles.length ? h("p.muted.draft-empty", "No single cards yet: add the generic Extra Deck monsters and the staples of Round 2.") : null,
+      !f.singles.length ? h("p.muted.draft-empty", bundleMode ? "No single cards yet: add the generic Extra Deck monsters and the staples of Round 2." : "No cards yet: add the cards of your pool.") : null,
       ...(f.singles.length ? byRarity(shown).map((g) => rarityGroup(g, "div.draft-singles", singleTile, "Drop a card here", addSinglesHere)) : []),
     ];
   }
@@ -552,7 +557,7 @@ export function showDraftEditor(app, original, { isNew = false } = {}) {
       // Dal "+" di una rarità: le carte trovate vanno in quella rarità.
       active: rarity !== undefined ? groups.find((g) => g.rarity === rarity)?.key : undefined,
       title: f.name,
-      subtitle: "Round 2 cards by rarity · right-click a card to move it (with all its copies) to the next rarity",
+      subtitle: `${bundleMode ? "Round 2 cards" : "Pool"} by rarity · right-click a card to move it (with all its copies) to the next rarity`,
       noBanlist: true,
       contextNext: true,
       together: true,
@@ -657,7 +662,7 @@ export function showDraftEditor(app, original, { isNew = false } = {}) {
         r.kind === "apart"
           ? [itemSelect(r.round, r.a, (v) => { r.a = v; changed(); }), h("span.muted", "and"), itemSelect(r.round, r.b, (v) => { r.b = v; changed(); })]
           : [
-              h("input.input.draft-rule-n", { type: "number", min: 0, max: PACK_SIZE, value: r.n, onchange: (e) => { r.n = Math.max(0, Math.min(PACK_SIZE, Math.round(+e.target.value) || 0)); e.target.value = r.n; changed(); } }),
+              h("input.input.draft-rule-n", { type: "number", min: 0, max: packSize(), value: r.n, onchange: (e) => { r.n = Math.max(0, Math.min(packSize(), Math.round(+e.target.value) || 0)); e.target.value = r.n; changed(); } }),
               h("span.muted", "with the tag"),
               h("input.input.draft-rule-tag", { value: r.tag, list: tagList, placeholder: "tag", onchange: (e) => { r.tag = e.target.value.trim(); changed(); } }),
             ];
@@ -665,22 +670,29 @@ export function showDraftEditor(app, original, { isNew = false } = {}) {
       round.value = r.round;
       const kind = h("select.select", { onchange: () => { Object.assign(r, kind.value === "apart" ? { kind: "apart", a: "", b: "" } : { kind: kind.value, tag: r.tag ?? "", n: r.n ?? 1 }); if (r.kind !== "apart") { delete r.a; delete r.b; } else { delete r.tag; delete r.n; } update(); } }, Object.entries(RULE_KINDS).map(([k, v]) => h("option", { value: k }, v)));
       kind.value = r.kind;
-      return h("div.draft-rule", round, kind, ...fields, h("button.btn.small.danger", { title: "Delete the rule", onclick: () => { f.rules = f.rules.filter((x) => x !== r); update(); } }, icon("delete")));
+      return h("div.draft-rule", bundleMode ? round : null, kind, ...fields, h("button.btn.small.danger", { title: "Delete the rule", onclick: () => { f.rules = f.rules.filter((x) => x !== r); update(); } }, icon("delete")));
     };
     return [
       h(
         "div.draft-toolbar",
-        h("button.btn.primary", { onclick: () => { f.rules.push({ id: newId(), round: 1, kind: "atMost", tag: "", n: 1 }); update(); } }, icon("add"), " Add rule"),
+        h("button.btn.primary", { onclick: () => { f.rules.push({ id: newId(), round: bundleMode ? 1 : 2, kind: "atMost", tag: "", n: 1 }); update(); } }, icon("add"), " Add rule"),
         h("span.muted.small", "Optional constraints on every pack, checked when you save: rules that cannot all be met are not accepted. Tags are set on bundles and cards.")
       ),
       h("datalist", { id: tagList }, allTags(f).map((t) => h("option", { value: t }))),
-      f.rules.length ? h("div.draft-rules", f.rules.map(ruleRow)) : h("p.muted.draft-empty", "No rules: packs are 15 items drawn at random from the pool of the round."),
+      f.rules.length ? h("div.draft-rules", f.rules.map(ruleRow)) : h("p.muted.draft-empty", bundleMode ? "No rules: packs are 15 items drawn at random from the pool of the round." : `No rules: packs are ${modeSettings(f).packSize} cards drawn at random from the pool.`),
     ];
   }
 
   // ------------------------------------------------------------ pacchetto di prova
-  let sampleRound = 1;
+  const packSize = () => modeSettings(f)?.packSize ?? PACK_SIZE;
+  let sampleRound = bundleMode ? 1 : 2;
   let sample = null;
+  // Modalità nuove: un pacchetto come quelli del draft (carte singole, regole dei pacchetti).
+  const openSample = () => {
+    if (bundleMode) return makePack(f, sampleRound);
+    const d = dealPacks(f, 1, packSize());
+    return d ? { items: d.packs[0], dropped: d.dropped } : null;
+  };
   function sampleView() {
     const round = h("select.select", { onchange: () => { sampleRound = +round.value; sample = null; render(); } }, h("option", { value: 1 }, "Round 1 · bundles"), h("option", { value: 2 }, "Round 2 · singles"));
     round.value = sampleRound;
@@ -688,9 +700,9 @@ export function showDraftEditor(app, original, { isNew = false } = {}) {
     return [
       h(
         "div.draft-toolbar",
-        round,
-        h("button.btn.primary", { onclick: () => { sample = makePack(f, sampleRound); if (!sample) toast("The pool of this round is empty", { kind: "error" }); render(); } }, icon("casino"), " Open a sample pack"),
-        h("span.muted.small", `${PACK_SIZE} items drawn at random with the pack rules, as in the draft.`)
+        bundleMode ? round : null,
+        h("button.btn.primary", { onclick: () => { sample = openSample(); if (!sample) toast(bundleMode ? "The pool of this round is empty" : `The pool has fewer than ${packSize()} cards`, { kind: "error" }); render(); } }, icon("casino"), " Open a sample pack"),
+        h("span.muted.small", `${packSize()} ${bundleMode ? "items" : "cards"} drawn at random with the pack rules, as in the draft.`)
       ),
       sample?.dropped.length ? h("div.draft-issue.warn", icon("warning"), `Rules dropped for this pack: ${sample.dropped.map((r) => ruleText(r, nameOf)).join("; ")}`) : null,
       sample
@@ -706,6 +718,38 @@ export function showDraftEditor(app, original, { isNew = false } = {}) {
               )
           )
         : null,
+    ];
+  }
+
+  // ------------------------------------------------------------ numeri della modalità e limiti del mazzo
+  function settingsView() {
+    const m = MODE_SETTINGS[f.mode];
+    const st = modeSettings(f);
+    const field = ([key, label, min, max]) =>
+      h(
+        "label.field",
+        h("span", label),
+        h("input.input", {
+          type: "number",
+          min,
+          max,
+          value: st[key],
+          onchange: (e) => {
+            const v = Math.max(min, Math.min(max, Math.round(+e.target.value) || m.defaults[key]));
+            e.target.value = v;
+            f.settings = { ...modeSettings(f), [key]: v };
+            changed();
+          },
+        })
+      );
+    const [minP, maxP] = mode.players;
+    return [
+      h("p.muted.small", `${mode.full ?? mode.name}: ${mode.sub}. Players: ${minP === maxP ? minP : `${minP} to ${maxP}`}.`),
+      h("h3", "Draft"),
+      h("div.ds-grid", m.fields.map(field)),
+      h("h3", "Deck"),
+      h("div.ds-grid", DECK_FIELDS.map(field)),
+      h("p.muted.small", "No copy limit beyond the copies drafted, no banlist. All the drafted cards not in the deck are the sideboard."),
     ];
   }
 
@@ -766,6 +810,7 @@ export function showDraftEditor(app, original, { isNew = false } = {}) {
     if (d.singles.removed.length) out.push(sec(`Single cards removed (${d.singles.removed.length})`, h("div.draft-diff-row.del", h("span.draft-diff-mark", "−"), minis(d.singles.removed))));
     if (d.singles.rarity.length) out.push(sec(`Single cards with another rarity (${d.singles.rarity.length})`, ...d.singles.rarity.map((x) => h("div.draft-diff-row", minis([x.code]), h("span.muted.small", `${x.from} → ${x.to}`)))));
     if (d.rulesChanged) out.push(sec("Pack rules", h("span.muted.small", "The pack rules changed.")));
+    if (d.settingsChanged) out.push(sec("Settings", h("span.muted.small", "The numbers of the mode or the deck limits changed.")));
     return h("div.draft-diff", out);
   }
   function versionsView() {
@@ -841,8 +886,8 @@ export function showDraftEditor(app, original, { isNew = false } = {}) {
     return [
       head,
       h("p.muted.small", `${d.drafts} drafts by ${d.players} players · ${d.matches} matches recorded · updated ${new Date(d.at).toLocaleString()}`),
-      table("Strongest bundles", d.bundles, (x) => x.cover ? [x.cover] : []),
-      table("Strongest single cards (Round 2)", d.singles, (x) => [x.code]),
+      bundleMode ? table("Strongest bundles", d.bundles, (x) => x.cover ? [x.cover] : []) : null,
+      table(bundleMode ? "Strongest single cards (Round 2)" : "Strongest picks", d.singles, (x) => [x.code]),
       table("Strongest cards (in the decks)", d.cards, (x) => [x.code]),
     ];
   }

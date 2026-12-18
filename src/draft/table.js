@@ -11,8 +11,11 @@
 //   Timer dall'arrivo del pacchetto sullo schermo; allo scadere si conferma la selezione oppure si sceglie a caso tra
 //   gli oggetti della rarità più alta del pacchetto (senza rarità = sotto tutte; nessuna rarità nel pacchetto = a caso).
 import { getCard, isExtraDeckCard } from "../data/db.js";
-import { PACK_SIZE, rarityRank } from "./format.js";
-import { makePack, seededRandom } from "./packs.js";
+//
+// Cube Draft: lo stesso tavolo con N round (dispari a sinistra, pari a destra) di pacchetti di carte singole, tutti
+// distribuiti all'inizio dal pool senza rimettere niente (ogni carta del cube esce una volta sola).
+import { PACK_SIZE, rarityRank, modeSettings } from "./format.js";
+import { makePack, seededRandom, dealPacks } from "./packs.js";
 
 export const ROUNDS = 2;
 export const DEFAULT_TIMER = { start: 90, end: 10 };
@@ -24,8 +27,8 @@ export const DEFAULT_TIMERS = [DEFAULT_TIMER, DEFAULT_TIMER];
  * pacchetto che arriva sullo schermo (quindi dopo ogni scelta) e si accorcia man mano che il pacchetto si svuota, da
  * T_start (pacchetto pieno) a circa T_end (ultimo oggetto).
  */
-export function pickTime(remaining, { start, end } = DEFAULT_TIMER) {
-  return end + (start - end) * (Math.max(0, Math.min(PACK_SIZE, remaining)) / PACK_SIZE);
+export function pickTime(remaining, { start, end } = DEFAULT_TIMER, size = PACK_SIZE) {
+  return end + (start - end) * (Math.max(0, Math.min(size, remaining)) / size);
 }
 
 let uidSeq = 0;
@@ -49,20 +52,30 @@ export class DraftTable {
     this.timers = timers;
     this.now = now;
     this.rnd = seededRandom(seed);
+    this.log = []; // eventi tecnici (regole tolte da un pacchetto, ecc.)
+    // Bundle: 2 round da 15; Cube: i numeri del formato.
+    const cube = format.mode === "cube" ? modeSettings(format) : null;
+    this.rounds = cube ? cube.rounds : ROUNDS;
+    this.packSize = cube ? cube.packSize : PACK_SIZE;
+    this.totalPicks = this.rounds * this.packSize;
+    if (cube) {
+      this.dealt = dealPacks(format, seats.length * this.rounds, this.packSize, this.rnd);
+      if (!this.dealt) throw new Error(`The cube needs ${seats.length * this.rounds * this.packSize} cards for ${seats.length} players`);
+      if (this.dealt.dropped.length) this.log.push({ dropped: this.dealt.dropped });
+    }
     this.seats = seats.map((s, i) => ({
       index: i,
       name: s.name,
       bot: !!s.bot,
       queue: [], // pacchetti in attesa, il primo è quello sullo schermo
       binder: [], // oggetti scelti (privato)
-      picks: [0, 0], // scelte fatte per round
+      picks: Array(this.rounds).fill(0), // scelte fatte per round
       selected: null, // uid selezionato ma non ancora confermato
       deadline: 0, // fine del tempo per il pacchetto sullo schermo (ms)
       botAt: 0, // quando il bot sceglie
     }));
     this.round = 0;
     this.done = false;
-    this.log = []; // eventi tecnici (regole tolte da un pacchetto, ecc.)
     this.listeners = new Set();
   }
 
@@ -81,6 +94,11 @@ export class DraftTable {
   openRound(round) {
     this.round = round;
     for (const s of this.seats) {
+      if (this.dealt) {
+        const items = this.dealt.packs[(round - 1) * this.seats.length + s.index];
+        this.receive(s, { id: uid(), round, items: items.map((x) => packItem(x, 2)) });
+        continue;
+      }
       const p = makePack(this.format, round, this.rnd);
       if (!p) throw new Error(`Round ${round} has no items`);
       if (p.dropped.length) this.log.push({ round, seat: s.index, dropped: p.dropped });
@@ -101,16 +119,16 @@ export class DraftTable {
     seat.selected = null;
     if (!pack) return;
     const t = this.now();
-    const time = pickTime(pack.items.length, this.timers[pack.round - 1] ?? DEFAULT_TIMER) * 1000;
+    const time = pickTime(pack.items.length, this.timers[pack.round - 1] ?? this.timers[0] ?? DEFAULT_TIMER, this.packSize) * 1000;
     seat.deadline = t + time;
     // I bot scelgono dopo qualche secondo (non sempre allo stesso ritmo), sempre prima dello scadere.
     seat.botAt = t + Math.min(time - 300, 1200 + this.rnd() * 3800);
   }
 
-  /** Posto a cui va il pacchetto dopo una scelta: round 1 a sinistra (successivo), round 2 a destra (precedente). */
+  /** Posto a cui va il pacchetto dopo una scelta: round dispari a sinistra (successivo), pari a destra (precedente). */
   nextSeat(seat, round) {
     const n = this.seats.length;
-    return this.seats[(seat.index + (round === 1 ? 1 : n - 1)) % n];
+    return this.seats[(seat.index + (round % 2 ? 1 : n - 1)) % n];
   }
 
   select(seatIndex, itemUid) {
@@ -139,9 +157,9 @@ export class DraftTable {
 
   checkRound() {
     if (this.done) return;
-    const all = this.seats.every((s) => s.picks[this.round - 1] >= PACK_SIZE && !s.queue.length);
+    const all = this.seats.every((s) => s.picks[this.round - 1] >= this.packSize && !s.queue.length);
     if (!all) return;
-    if (this.round < ROUNDS) this.openRound(this.round + 1);
+    if (this.round < this.rounds) this.openRound(this.round + 1);
     else {
       this.done = true;
       this.emit({ type: "done" });
@@ -194,13 +212,13 @@ export function poolCards(binder) {
 }
 
 /**
- * Mazzo di un bot dal suo pool: tutte le carte del Main Deck (al massimo 60, prima quelle dei bundle) e 15 dell'Extra
- * Deck (prima i boss dei bundle); il resto è il sideboard.
+ * Mazzo di un bot dal suo pool: tutte le carte del Main Deck (al massimo 60, prima quelle dei bundle) e fino al
+ * massimo dell'Extra Deck del formato (prima i boss dei bundle); il resto è il sideboard.
  */
-export function botDeck(binder) {
+export function botDeck(binder, { maxExtra = 15 } = {}) {
   const bundles = binder.filter((x) => x.round === 1);
   const singles = binder.filter((x) => x.round !== 1);
   const main = [...bundles.flatMap((x) => x.main), ...singles.flatMap((x) => x.main)];
   const extra = [...bundles.flatMap((x) => x.extra), ...singles.flatMap((x) => x.extra)];
-  return { main: main.slice(0, 60), extra: extra.slice(0, 15), side: [...main.slice(60), ...extra.slice(15)] };
+  return { main: main.slice(0, 60), extra: extra.slice(0, maxExtra), side: [...main.slice(60), ...extra.slice(maxExtra)] };
 }

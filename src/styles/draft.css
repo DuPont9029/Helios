@@ -385,3 +385,46 @@
 .draft-stats-name { display: flex; align-items: center; gap: 8px; }
 .draft-stats-name .card { width: 30px; }
 .draft-stats-rank { color: var(--muted); }
+
+/* ------------------------------------------------------------ modalità a turni (Rochester, Rotisserie, Winston, Grid) */
+.dt-seat.turn { border-color: var(--star); color: var(--star); box-shadow: 0 0 10px rgba(255, 197, 46, 0.35); }
+.dt-seat.turn .icon { font-size: 14px; }
+button.dt-seat { font: inherit; cursor: pointer; }
+button.dt-seat:hover { border-color: var(--line-strong); }
+.dt-items.watching .dt-item { cursor: default; opacity: 0.85; }
+.dt-pool { gap: 10px; }
+.dt-pool .icon { animation: none; }
+.dt-pool-actions { display: flex; gap: 8px; margin-top: 6px; }
+.dt-pool-log { display: flex; flex-direction: column; gap: 4px; margin-top: 12px; width: min(100%, 460px); }
+.dt-pool-pick { display: flex; align-items: center; gap: 8px; }
+.dt-pool-mini { display: inline-flex; gap: 2px; }
+.dt-mini .card { width: 26px; }
+
+.dd-area { gap: 12px; overflow: auto; }
+.dd-log { display: flex; flex-direction: column; gap: 3px; padding: 8px 10px; background: rgba(255, 255, 255, 0.02); border: 1px solid var(--line); }
+.dd-card { cursor: zoom-in; }
+.dd-card.dd-hot { box-shadow: 0 0 0 3px var(--accent), 0 0 18px rgba(56, 198, 255, 0.5); }
+
+/* Winston: mazzo e pile coperte, la pila guardata scoperta sotto. */
+.dd-piles { display: flex; gap: 14px; flex-wrap: wrap; }
+.dd-pile { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+.dd-back { display: grid; place-items: center; width: 74px; aspect-ratio: 59 / 86; background: repeating-linear-gradient(45deg, #2a1d10, #2a1d10 6px, #3a2814 6px, #3a2814 12px); border: 2px solid #6b4b22; box-shadow: 3px 3px 0 #1a1208, 6px 6px 0 #120c05; }
+.dd-back b { font: 700 22px var(--mono); color: #ffd98a; text-shadow: 0 1px 3px #000; }
+.dd-pile.deck .dd-back { border-color: var(--line-strong); }
+.dd-pile.looking .dd-back { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent), 0 0 18px rgba(56, 198, 255, 0.45); }
+.dd-pile.empty .dd-back { opacity: 0.3; box-shadow: none; }
+.dd-look { display: flex; flex-direction: column; gap: 8px; padding: 10px; border: 1px solid var(--accent); background: rgba(56, 198, 255, 0.04); }
+.dd-look-head { display: flex; align-items: baseline; gap: 8px; }
+.dd-cards { display: flex; gap: 8px; flex-wrap: wrap; }
+.dd-cards .dd-card { width: 120px; height: 190px; }
+.dd-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+
+/* Grid: 3×3 con le frecce per righe (a sinistra) e colonne (sopra). */
+.dd-grid { display: grid; grid-template-columns: 36px repeat(3, minmax(0, 150px)); grid-template-rows: 36px repeat(3, minmax(0, 1fr)); gap: 8px; flex: 1; min-height: 0; max-height: 720px; align-self: center; width: min(100%, 520px); }
+.dd-grid .dd-card { min-height: 0; }
+.dd-cell-empty { border: 1px dashed var(--line); opacity: 0.4; }
+.dd-line { padding: 0; display: grid; place-items: center; }
+.dd-line:not(:disabled):hover { border-color: var(--accent); color: var(--accent); }
+@media (max-width: 900px) {
+  .dd-grid { grid-template-rows: 36px repeat(3, 180px); }
+}
