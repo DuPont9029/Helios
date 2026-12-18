@@ -3,7 +3,9 @@
 // finirebbe sui relay o sulla blockchain). La parola si toglie dalla casella prima che la casella la salvi, così non
 // finisce nemmeno nel profilo pubblico (es. "About you"). Lo sblocco vale solo per questo browser.
 // Non è una protezione: il codice è pubblico. I soldi li proteggono le multifirme e gli arbitri.
-const WORD = "DuPont9029";
+// La parola, scritta come si vuole: maiuscole o minuscole, con o senza spazi, trattini, trattini bassi o punti tra le
+// parole (Darkness Of Enigma, DarknessOfEnigma, darkness_of_enigma, DARKNESS-OF-ENIGMA...).
+const WORD = /darkness[\s_.-]*of[\s_.-]*enigma/gi;
 const KEY = "ygoweb.enigma";
 
 export const prizeUnlocked = () => {
@@ -29,16 +31,18 @@ export function watchUnlock(root, onUnlock) {
     if (!(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement)) return;
     if (el instanceof HTMLInputElement && !["text", "search", "url", ""].includes(el.type)) return;
     if (el.readOnly || el.closest("[data-no-unlock]")) return;
-    if (!el.value.includes(WORD)) return;
+    WORD.lastIndex = 0;
+    if (!WORD.test(el.value)) return;
     // Fase di cattura: la casella non ha ancora salvato il valore; lo salva senza la parola.
-    el.value = el.value.split(WORD).join("");
+    el.value = el.value.replace(WORD, "");
     if (prizeUnlocked()) return;
     try {
       localStorage.setItem(KEY, "1");
     } catch {
       return;
     }
-    onUnlock?.();
+    // Dopo che la casella ha salvato il valore ripulito (onUnlock può ridisegnare la pagina).
+    setTimeout(() => onUnlock?.(), 0);
   };
   root.addEventListener("input", check, true);
   root.addEventListener("change", check, true);

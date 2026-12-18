@@ -18,6 +18,7 @@ import {
 import { publishRecord } from "../net/tournament-store.js";
 import { prizeCreateFields, prizeOf, prizePanel, runArbiterDraw, NEED_NAME } from "../prize/ui.js";
 import { hasUsername } from "../prize/arbiters.js";
+import { prizeUnlocked } from "../prize/unlock.js";
 import { verifiedName, provisionalName } from "../net/names.js";
 import { reviewArbiters } from "../prize/duty.js";
 
@@ -207,17 +208,21 @@ export function showTournament(app, codeIn, { draw = false } = {}) {
   let lastSig = "";
   function render(force = false) {
     if (!page.isConnected) return;
-    const t = T();
+    let t = T();
+    // Torneo a premi e opzione non sbloccata qui: come se non ci fosse (niente nome, regole né premio).
+    const hidden = !!prizeOf(t?.info) && !prizeUnlocked();
+    if (hidden) t = null;
     // Si ridisegna solo se qualcosa è cambiato (la presenza arriva ogni pochi secondi: niente clic persi).
     const sig = JSON.stringify([ctl.records.length, ctl.records.reduce((a, r) => Math.max(a, r.at ?? 0), 0), [...ctl.presence].map(([k, p]) => k + p.busy), ctl.status, ctl.busy, ctl.synced, tab, Math.floor(Date.now() / 30000), !!local()?.deck]);
     if (!force && sig === lastSig) return;
     lastSig = sig;
     clear(head).append(
       h("button.btn.ghost.round.page-back", { title: "Back (right-click)", onclick: () => showTournaments(app) }, icon("chevron_left")),
-      h("h1", t?.info?.name ?? "Tournament", h("small.page-sub", t?.info ? summary(t.info) : ctl.synced ? "Tournament not found: check the code" : "Loading…")),
+      h("h1", t?.info?.name ?? "Tournament", h("small.page-sub", t?.info ? summary(t.info) : hidden ? "" : ctl.synced ? "Tournament not found: check the code" : "Loading…")),
       h("span.grow"),
       h("button.btn.small", { title: "Copy the code to invite players", onclick: () => copyText(code).then(() => toast("Code copied")) }, icon("content_copy"), ` ${code}`)
     );
+    if (hidden) return clear(body).append(h("p.muted", "This tournament is not available."));
     if (!t?.info) return clear(body).append(h("p.muted", ctl.status || (ctl.synced ? "No tournament with this code." : "Loading the tournament from the relays…")));
     if (local()) saveMyTour({ ...local(), name: t.info.name });
     const status = ctl.status ? h("div.tour-status", icon("sync"), ctl.status) : null;
@@ -273,6 +278,7 @@ export function showTournament(app, codeIn, { draw = false } = {}) {
   }
 
   async function register() {
+    if (isPrize() && !prizeUnlocked()) return;
     if (isPrize() && !hasUsername()) return alertModal("Username needed", NEED_NAME);
     if (isPrize() && verif.get(T().host) === null) return alertModal("Not a valid prize tournament", "The organizer has no verified username.");
     const decks = loadDecks();
