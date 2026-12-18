@@ -119,6 +119,16 @@ export function deriveTour(records, code, host, now = Date.now()) {
   if (!info) return null;
   const start = fromHost("start").filter((r) => Array.isArray(r.players)).sort((a, b) => a.at - b.at)[0] ?? null;
   const kicked = new Set(fromHost("kick").map((r) => r.id));
+  // Tornei a premi: gli arbitri sorteggiati dall'host (prize/arbiters.js). Un arbitro non può giocare.
+  const arbRec = fromHost("arbiters").filter((r) => Array.isArray(r.list) && r.list.length >= 3 && r.list.length <= 5 && Number.isInteger(r.threshold)).sort((a, b) => a.at - b.at)[0];
+  const arbiters = arbRec
+    ? {
+        list: arbRec.list.filter((a) => a && /^[0-9a-f]{64}$/.test(a.pk)).map((a) => ({ pk: a.pk, name: String(a.name ?? "").slice(0, 40) || "Arbiter", score: Math.max(0, Math.min(100, Math.round(+a.score) || 0)) })),
+        threshold: Math.max(2, Math.min(5, arbRec.threshold)),
+        at: arbRec.at,
+      }
+    : null;
+  for (const a of arbiters?.list ?? []) kicked.add(a.pk);
   // Iscrizioni: l'ultima di ogni giocatore (unreg la toglie); dopo l'inizio contano solo quelle dello start.
   const regs = new Map();
   for (const r of records.filter((x) => x.type === "reg" || x.type === "unreg").sort((a, b) => a.at - b.at)) {
@@ -130,7 +140,7 @@ export function deriveTour(records, code, host, now = Date.now()) {
   const players = start ? [...new Set(start.players.filter((p) => typeof p === "string" && /^[0-9a-f]{64}$/.test(p)))] : [...regs.values()].sort((a, b) => a.at - b.at).map((r) => r.pk);
   const names = new Map([...regs.values()].map((r) => [r.pk, r.name]));
   for (const [pk, n] of Object.entries(start?.names && typeof start.names === "object" ? start.names : {})) names.set(pk, String(n).slice(0, 40));
-  const out = { info, host, regs, start, players, names, results: new Map(), disputes: [], drops: new Map(), state: null };
+  const out = { info, host, regs, start, players, names, arbiters, results: new Map(), disputes: [], drops: new Map(), state: null };
   if (!start) return out;
   const isPlayer = new Set(players);
   const dropRecs = records.filter((x) => x.type === "drop" && isPlayer.has(x.pk));

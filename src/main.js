@@ -4,6 +4,7 @@ import "./styles/field-crypt.css";
 import "./styles/field-3d.css";
 import "./styles/draft.css";
 import "./styles/tournaments.css";
+import { prizeUnlocked } from "./prize/unlock.js";
 import { h, clear, icon, measureRectScale } from "./ui/dom.js";
 import { loadDatabase, db, getCard } from "./data/db.js";
 import { settings } from "./data/settings.js";
@@ -397,6 +398,8 @@ async function boot() {
     if (location.hash === "#ai-vs-ai") return aiVsAi();
     // In duello la presenza porta le chiavi per guardarlo (solo gli amici la leggono, vedi net/spectate.js).
     startSocial({ status: () => (inDuel() ? "duel" : "online"), watch: () => app.current?.broadcast?.info() ?? null });
+    // Tornei a premi (nascosti): inviti agli arbitri e tornei da arbitrare, solo per chi li ha sbloccati.
+    if (prizeUnlocked()) import("./prize/ui.js").then((m) => m.setupArbiterInvites()).then(() => import("./prize/duty.js")).then((m) => m.startDuty());
     // scheda del giocatore: i dati mancanti si prendono da quella pubblicata, poi la si ripubblica se è diversa
     // (net/public-profile.js: un altro browser con lo stesso profilo non la svuota più)
     import("./net/public-profile.js").then((m) => setTimeout(() => m.syncOwnProfile().catch(() => {}), 4000));
