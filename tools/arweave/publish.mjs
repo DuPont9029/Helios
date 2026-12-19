@@ -42,7 +42,9 @@ if (!config.folderId || !config.arnsName) {
 
 // gh lavora sempre nel repository di Helios, da qualunque cartella si lanci il comando
 const gh = (...a) => execFileSync('gh', a, { encoding: 'utf8', cwd: here }).trim();
-const tag = args[0] || gh('release', 'view', '--json', 'tagName', '-q', '.tagName');
+// Senza tag: la release più recente, beta comprese (gh release view vuole una release "latest", e le beta non lo sono)
+const tag = args[0] || gh('release', 'list', '--exclude-drafts', '--limit', '1', '--json', 'tagName', '-q', '.[0].tagName');
+if (!tag) throw new Error('Nessuna release trovata');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'helios-arweave-'));
 console.log(`Scarico Helios.html della release ${tag}...`);
 gh('release', 'download', tag, '--pattern', 'Helios.html', '--dir', tmp);
