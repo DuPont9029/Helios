@@ -20,7 +20,8 @@ import { settings } from "../data/settings.js";
 import { DUEL_MODES } from "../core/constants.js";
 import { prizeUnlocked } from "./unlock.js";
 import { myDuties } from "./duty.js";
-import { ArbLink, ArbiterDuel, AWAY_MS } from "./arbiter-duel.js";
+import { ArbLink, ArbiterDuel, AWAY_MS, cardsHash } from "./arbiter-duel.js";
+import { isCustomCode, useRemoteCards } from "../data/custom-cards.js";
 
 const KIND = 30078;
 const SIDE_MS = 5 * 60 * 1000; // tempo per il Side Deck tra un duello e l'altro
@@ -88,6 +89,9 @@ async function fetchSaved(keys, arbiters, id) {
 }
 
 // ---------------------------------------------------------------- una partita (al meglio di N)
+
+// Duelli che chiudono tutta la partita: chi esce, o una carta che fa vincere il Match ("Victory Dragon").
+const MATCH_END = new Set(["left", "match"]);
 
 class Forfeit extends Error {
   constructor(i, why) {
@@ -189,6 +193,15 @@ export class ArbiterMatch {
     if ((await deckHash(list, h.salt)).toString() !== reg.hash) errs.push("This is not the decklist registered for the tournament.");
     errs.push(...sideErrors(h.deck, deckList(list)));
     const o = this.tour.info.options;
+    // Carte personalizzate (solo se le regole del torneo le permettono): quelle dell'impronta dell'iscrizione.
+    const custom = [...(list.main ?? []), ...(list.extra ?? []), ...(list.side ?? [])].filter(isCustomCode);
+    if (custom.length) {
+      if (!o.allowUnofficial) return [...errs, "Custom cards are not allowed in this tournament."];
+      const cards = Array.isArray(h.custom) ? h.custom : [];
+      if (!reg.cards || (await cardsHash(cards)) !== reg.cards) return [...errs, "Your custom cards are not the ones registered for the tournament (were they edited?)."];
+      if (custom.some((code) => !cards.some((c) => c?.code === code))) return [...errs, "Some custom cards of your Deck are missing."];
+      await useRemoteCards(cards);
+    } else h.custom = [];
     const banlist = o.banlist ? banlistByName(o.banlist) : null;
     errs.push(...validateDeck({ main: h.deck.main, extra: h.deck.extra, side: [] }, banlist, { allowUnofficial: o.allowUnofficial, pointCap: o.pointCap }));
     return errs;
@@ -244,7 +257,7 @@ export class ArbiterMatch {
           // A partita finita anche i replay di tutti i duelli, con la mia parte di ogni seed.
           endExtra: (r, rec) => {
             const nw = [...wins];
-            if (r.winnerAB === 0 || r.winnerAB === 1) nw[r.winnerAB] = r.reason === "left" ? need : nw[r.winnerAB] + 1;
+            if (r.winnerAB === 0 || r.winnerAB === 1) nw[r.winnerAB] = MATCH_END.has(r.reason) ? need : nw[r.winnerAB] + 1;
             const over = Math.max(...nw) >= need || this.timeUp();
             const list = rec ? [...this.games, rec] : this.games;
             if (over) this.sentOver = true;
@@ -274,7 +287,7 @@ export class ArbiterMatch {
         if (duel.record) this.games = [...this.games, duel.record];
         if (r.winnerAB === 0 || r.winnerAB === 1) {
           this.wins = [...this.wins];
-          this.wins[r.winnerAB] = r.reason === "left" ? this.need : this.wins[r.winnerAB] + 1;
+          this.wins[r.winnerAB] = MATCH_END.has(r.reason) ? this.need : this.wins[r.winnerAB] + 1;
           this.lastLoser = 1 - r.winnerAB;
           if (r.reason === "left") why = "left";
         } else this.lastLoser = null;

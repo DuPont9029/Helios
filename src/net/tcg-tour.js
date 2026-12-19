@@ -134,7 +134,7 @@ export function deriveTour(records, code, host, now = Date.now()) {
   for (const r of records.filter((x) => x.type === "reg" || x.type === "unreg").sort((a, b) => a.at - b.at)) {
     if (start && r.at > start.at) continue;
     if (r.type === "reg" && kicked.has(r.pk)) continue;
-    if (r.type === "reg" && typeof r.hash === "string") regs.set(r.pk, { pk: r.pk, name: String(r.name ?? "").slice(0, 40) || "Duelist", hash: r.hash, at: regs.get(r.pk)?.at ?? r.at });
+    if (r.type === "reg" && typeof r.hash === "string") regs.set(r.pk, { pk: r.pk, name: String(r.name ?? "").slice(0, 40) || "Duelist", hash: r.hash, cards: typeof r.cards === "string" && /^[0-9a-f]{64}$/.test(r.cards) ? r.cards : null, at: regs.get(r.pk)?.at ?? r.at });
     else regs.delete(r.pk);
   }
   const players = start ? [...new Set(start.players.filter((p) => typeof p === "string" && /^[0-9a-f]{64}$/.test(p)))] : [...regs.values()].sort((a, b) => a.at - b.at).map((r) => r.pk);

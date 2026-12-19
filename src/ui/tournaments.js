@@ -25,6 +25,7 @@ import { askPayout, escrowPanel, cancelPrizeTour } from "../prize/escrow-ui.js";
 import { escrowOf, onEscrow } from "../prize/escrow-run.js";
 import { deskMessage, deskMatches, arbiterOrder } from "../prize/arbiter-desk.js";
 import { playPrizeMatch } from "../prize/arbiter-play.js";
+import { cardsHash, deckCustomCards } from "../prize/arbiter-duel.js";
 import { connectViaNostr } from "../net/nostr-room.js";
 import { resolveIceServers } from "../net/signaling.js";
 
@@ -308,8 +309,10 @@ export function showTournament(app, codeIn, { draw = false } = {}) {
     const list = deckList({ main: d.main, extra: d.extra ?? [], side: d.side ?? [] });
     const salt = newSalt();
     const hash = await deckHash(list, salt);
+    // A premi, con le carte personalizzate permesse: anche l'impronta del loro contenuto (script compresi).
+    const cards = isPrize() && opts.allowUnofficial ? await cardsHash(deckCustomCards(list)) : null;
     saveMyTour({ ...(local() ?? { code, joined: Date.now() }), name: T().info.name, host: isHost(), deck: { name: d.name, list, salt } });
-    await ctl.publish({ type: "reg", id: "me", name: settings.name, hash, ...(payout ? { payout } : {}) });
+    await ctl.publish({ type: "reg", id: "me", name: settings.name, hash, ...(cards ? { cards } : {}), ...(payout ? { payout } : {}) });
     toast(`Registered with ${d.name}`);
     if (isHost() && T().info.public) publishListing(code, listingOf(T().info, T().regs.size)).catch(() => {});
   }

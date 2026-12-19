@@ -12,7 +12,10 @@
 //                                                            giocatore ricostruirebbe mano e ordine del suo Deck
 //   a→g  a-first?  {} / g→a a-first { first }                chi vince il lancio della moneta sceglie
 //   a→g  a-start   { id, me, names, duel {flags, lp, hand, draw}, timer, sleeves, pendulums, moais }
-//   a→g  step      { id, step (vista filtrata), seq, prev, clock }   g→a move { seq, response, sig }
+//   a→g  step      { id, step (vista filtrata), seq, prev, clock, cards? }   g→a move { seq, response, sig }
+//                  cards: le carte personalizzate dell'avversario appena comparse nella vista (solo allora: il
+//                  resto del suo Deck resta segreto). Le sue il giocatore le manda nel a-hello (custom), con
+//                  l'impronta pubblicata all'iscrizione (cardsHash), e l'arbitro le carica nel motore
 //   chat, moai (inoltrati all'altro), surrender, bye; a→g opp-away { ms | back }
 //   a→g  end       { winner (indice del core o null), reason, result, sig, score, over }; a partita finita anche
 //                  games: [{ id, rand (parte dell'arbitro), me, winner, replay { duel, history, names } }], così
@@ -28,9 +31,11 @@ import { STANDALONE, loadArchive } from "../data/bundle.js";
 import { MSG } from "../core/constants.js";
 import { identity, sha256Hex, signHash, verifyHash, canonical } from "../net/identity.js";
 import { filterStep } from "./view-filter.js";
+import { customCardsIn, cleanCard, useRemoteCards, isCustomCode } from "../data/custom-cards.js";
 
 export const AWAY_MS = 3 * 60 * 1000;
 const FIRST_MS = 30000;
+const WIN_MATCH = 0x20; // motivo di vittoria "Match Victory" (Duel.Win(tp,0x20))
 const HELLO_MS = 120000;
 // Attesa dell'avversario prima del duello (deve collegarsi anche lui; dopo l'assenza l'arbitro dà la vittoria).
 const SETUP_MS = 30 * 60 * 1000;
@@ -60,6 +65,38 @@ export async function checkSeed(proof, rand, duel) {
   if (hex(await sha(rand)) !== proof.commit) return false;
   const seed = seedFrom(await sha(`${proof.rands[0]}:${proof.rands[1]}:${rand}`));
   return JSON.stringify(seed) === JSON.stringify((duel?.seed ?? []).map(String));
+}
+
+/**
+ * Impronta delle carte personalizzate di una decklist (pubblicata all'iscrizione): l'arbitro accetta solo quelle,
+ * così gli script non cambiano dopo. Contano regole e script, non artwork, note e data di modifica.
+ */
+export async function cardsHash(cards) {
+  const list = (Array.isArray(cards) ? cards : [])
+    .map(cleanCard)
+    .filter(Boolean)
+    .map((c) => ({ ...c, art: null, notes: "", updated: 0, scriptAuto: false }))
+    .sort((a, b) => a.code - b.code);
+  return list.length ? sha256Hex(`helios-cards|${canonical(list)}`) : null;
+}
+/** Le carte personalizzate della decklist (con quelle nominate dagli script, es. i Token), senza artwork. */
+export const deckCustomCards = (list) => customCardsIn([...(list.main ?? []), ...(list.extra ?? []), ...(list.side ?? [])], { art: false });
+
+/** Codici di carta in un passo (anche come BigInt: nei suggerimenti del motore e nelle descrizioni degli effetti). */
+function codesIn(v, out = new Set()) {
+  if (typeof v === "number") {
+    if (isCustomCode(v)) out.add(v);
+  } else if (Array.isArray(v)) for (const x of v) codesIn(x, out);
+  else if (v && typeof v === "object") {
+    if (typeof v.$big === "string") {
+      // il codice così com'è (es. nei suggerimenti del motore) o in una descrizione (codice × 16 + indice)
+      try {
+        const big = BigInt(v.$big);
+        for (const n of [Number(big), Number(big >> 4n)]) if (isCustomCode(n)) out.add(n);
+      } catch {}
+    } else for (const x of Object.values(v)) codesIn(x, out);
+  }
+  return out;
 }
 
 /** Anello della catena delle mosse (quello che il giocatore firma). */
@@ -148,12 +185,22 @@ export class RemoteEngine {
     this.waiter = null;
     this.last = null;
     this.onEnd = null;
-    link.on("step", (m) => m.id === id && this.push({ ...dec(m.step), seq: m.seq, prev: m.prev, clock: m.clock }));
+    // In ordine: prima si registrano le carte personalizzate arrivate col passo, poi il passo.
+    this.chain = Promise.resolve();
+    link.on("step", (m) => {
+      if (m.id !== id) return;
+      this.chain = this.chain.then(async () => {
+        if (Array.isArray(m.cards) && m.cards.length) await useRemoteCards(m.cards).catch(() => {});
+        this.push({ ...dec(m.step), seq: m.seq, prev: m.prev, clock: m.clock });
+      });
+    });
     link.on("end", (m) => {
       if (m.id !== id || this.ended) return;
       this.ended = m;
-      this.onEnd?.(m);
-      this.push({ messages: [{ type: MSG.WIN, player: m.winner ?? 2, reason: m.reason ?? 0 }], prompt: null, ended: true, snapshot: this.last?.snapshot });
+      this.chain = this.chain.then(() => {
+        this.onEnd?.(m);
+        this.push({ messages: [{ type: MSG.WIN, player: m.winner ?? 2, reason: m.reason ?? 0 }], prompt: null, ended: true, snapshot: this.last?.snapshot });
+      });
     });
   }
   push(step) {
@@ -193,7 +240,7 @@ export class RemoteEngine {
 export async function joinArbiter(link, opts) {
   const rand = randomHex();
   const commit = hex(await sha(rand));
-  link.send({ t: "a-hello", name: opts.name, deck: opts.deck, list: opts.list, salt: opts.salt, commit, sleeve: opts.sleeve ?? null, pendulum: opts.pendulum ?? null, moai: opts.moai ?? null });
+  link.send({ t: "a-hello", name: opts.name, deck: opts.deck, list: opts.list, salt: opts.salt, custom: opts.custom ?? [], commit, sleeve: opts.sleeve ?? null, pendulum: opts.pendulum ?? null, moai: opts.moai ?? null });
   // Duello già in corso (ritorno dopo uno scollegamento, o ripreso da un altro arbitro): arriva subito l'inizio.
   // "end": la partita è finita senza giocare (l'avversario non si è presentato, o si è arreso dal Side Deck).
   const c = await link.nextAny(["a-commit", "a-start", "a-reject", "end"], SETUP_MS);
@@ -232,6 +279,14 @@ export class ArbiterDuel {
     this.started = false;
     this.away = [null, null];
     this.interrupt = null;
+    this.cards = [[], []]; // carte personalizzate di A e di B
+    this.sentCards = [new Set(), new Set()]; // codici di quelle dell'avversario già mandate a A e a B
+  }
+
+  /** Carte personalizzate dei giocatori: nel registro (e quindi nel motore, che le riceve all'avvio). */
+  async loadCards() {
+    const all = [...this.cards[0], ...this.cards[1]];
+    if (all.length) await useRemoteCards(all);
   }
 
   // indice A/B ↔ indice del core (0 = chi inizia)
@@ -248,6 +303,7 @@ export class ArbiterDuel {
   async run() {
     const { players } = this.cfg;
     const hellos = await Promise.all([0, 1].map((i) => this.cfg.hello(i)));
+    this.cards = hellos.map((h) => (Array.isArray(h.custom) ? h.custom : []));
     // Seed: impegni di tutti e tre, poi i valori.
     const mine = randomHex();
     const commits = hellos.map((h) => String(h.commit));
@@ -277,6 +333,7 @@ export class ArbiterDuel {
     this.head = await chainStart(this.cfg.id);
     const preset = TIMER_PRESETS[this.cfg.timer ?? "off"];
     this.clock = preset ? new DuelClock(preset) : null;
+    await this.loadCards();
     this.engine = new EngineClient();
     await this.engine.call("init", { dataUrl: DATA_URL, archive: STANDALONE ? (await loadArchive()).bytes : null });
     const step = await this.engine.call("start", this.duel);
@@ -286,7 +343,7 @@ export class ArbiterDuel {
 
   /** Stato da salvare (cifrato per gli arbitri) per riprendere il duello altrove. */
   state() {
-    return { id: this.cfg.id, first: this.first, mine: this.mine, proof: this.proof, duel: this.duel, names: this.names, meta: this.meta, history: this.history, sigs: this.sigs, clock: this.clock ? { left: [...this.clock.left], bonus: [...this.clock.bonus] } : null };
+    return { id: this.cfg.id, first: this.first, mine: this.mine, proof: this.proof, cards: this.cards.map((l) => l.map((c) => ({ ...c, art: null }))), duel: this.duel, names: this.names, meta: this.meta, history: this.history, sigs: this.sigs, clock: this.clock ? { left: [...this.clock.left], bonus: [...this.clock.bonus] } : null };
   }
 
   /**
@@ -298,6 +355,7 @@ export class ArbiterDuel {
     this.first = cp.first;
     this.mine = cp.mine;
     this.proof = cp.proof;
+    this.cards = Array.isArray(cp.cards) ? cp.cards : [[], []];
     this.duel = cp.duel;
     this.names = cp.names;
     this.meta = cp.meta;
@@ -323,12 +381,14 @@ export class ArbiterDuel {
       this.clock.left = [...cp.clock.left];
       this.clock.bonus = [...cp.clock.bonus];
     }
+    await this.loadCards();
     this.engine = new EngineClient();
     await this.engine.call("init", { dataUrl: DATA_URL, archive: STANDALONE ? (await loadArchive()).bytes : null });
     let step = await this.engine.call("start", this.duel);
     for (const mv of this.history) {
       if (step.ended) break;
       step = await this.engine.call("respond", { response: dec(mv.r) });
+      if (step.messages.some((m) => m.type === MSG.MATCH_KILL)) this.matchKill = true;
     }
     this.begin();
     // Senza animazioni: chi torna vede il campo com'è adesso.
@@ -375,6 +435,8 @@ export class ArbiterDuel {
     clearTimeout(this.away[i]);
     this.away[i] = null;
     this.cfg.players[i].link = link;
+    // Pagina forse ricaricata: le carte personalizzate dell'avversario già viste si rimandano.
+    this.sentCards[i] = new Set();
     if (!this.started) return true;
     this.bind(i, link);
     link.send(this.startMsg(i));
@@ -387,19 +449,31 @@ export class ArbiterDuel {
     const p = this.core(i);
     const now = performance.now();
     const clock = this.clock ? { left: [0, 1].map((q) => this.clock.view(q, now).left), bonus: [...this.clock.bonus] } : null;
-    return { t: "step", id: this.cfg.id, step: enc(filterStep(p, step)), seq: this.history.length, prev: this.head, clock };
+    const view = enc(filterStep(p, step));
+    // Carte personalizzate dell'avversario comparse nella vista: si mandano adesso, una volta sola.
+    const opp = this.cards[1 - i];
+    let cards;
+    if (opp.length) {
+      const seen = codesIn(view);
+      cards = opp.filter((c) => seen.has(c.code) && !this.sentCards[i].has(c.code));
+      for (const c of cards) this.sentCards[i].add(c.code);
+    }
+    return { t: "step", id: this.cfg.id, step: view, seq: this.history.length, prev: this.head, clock, ...(cards?.length ? { cards } : {}) };
   }
 
   async loop(step) {
     for (;;) {
       if (this.over) return this.ending;
       if (this.clock && step.messages.some((m) => m.type === MSG.NEW_TURN)) this.clock.newTurn();
+      // Vittoria del Match per effetto di una carta (es. "Victory Dragon"): vale per tutta la partita.
+      if (step.messages.some((m) => m.type === MSG.MATCH_KILL)) this.matchKill = true;
       this.lastStep = step;
       [0, 1].forEach((i) => this.send(i, this.stepFor(i, step)));
       if (step.ended) {
         const win = step.messages.find((m) => m.type === MSG.WIN);
         const w = win ? win.player : step.snapshot?.winner;
-        return this.end(w === 0 || w === 1 ? this.ab(w) : null, "duel", win?.reason);
+        const matchWin = (w === 0 || w === 1) && (this.matchKill || win?.reason === WIN_MATCH);
+        return this.end(w === 0 || w === 1 ? this.ab(w) : null, matchWin ? "match" : "duel", win?.reason);
       }
       const q = step.prompt.player; // indice del core
       const i = this.ab(q);
@@ -465,7 +539,7 @@ export class ArbiterDuel {
     const sig = await signHash(await sha256Hex(canonical(result)));
     this.result = { ...result, sig };
     // Il duello per il replay di fine partita, con la mia parte del seed.
-    this.record = this.duel && this.first != null ? { id: this.cfg.id, rand: this.mine, first: this.first, winnerAB, replay: { duel: enc(this.duel), names: this.names, history: this.history.map((h) => h.r) } } : null;
+    this.record = this.duel && this.first != null ? { id: this.cfg.id, rand: this.mine, first: this.first, winnerAB, replay: { duel: enc(this.duel), names: this.names, history: this.history.map((h) => h.r), custom: [...this.cards[0], ...this.cards[1]].map((c) => ({ ...c, art: null })) } } : null;
     const extra = this.cfg.endExtra?.(this.result, this.record) ?? {};
     [0, 1].forEach((i) => this.send(i, { t: "end", id: this.cfg.id, winner: winnerAB == null || this.first == null ? null : this.core(winnerAB), reason: winReason, why: reason, result, sig, ...(extra[i] ?? {}) }));
     this.engine?.terminate();

@@ -10,6 +10,7 @@ import { validSleeve } from "../data/sleeve.js";
 import { pendulumIcons } from "../data/pendulum.js";
 import { moaiConfig } from "../data/moai.js";
 import { saveReplay } from "../data/replays.js";
+import { customCardsForSending, getCustomCard } from "../data/custom-cards.js";
 import { DuelSession } from "../duel/session.js";
 import { newSeries } from "../duel/series.js";
 import { ArbLink, RemoteEngine, joinArbiter, checkSeed, commitOf, dec } from "./arbiter-duel.js";
@@ -21,6 +22,7 @@ const WHY = {
   away: (won) => (won ? "Your opponent did not come back in time" : "You were disconnected for too long"),
   noshow: (won) => (won ? "Your opponent did not show up" : "You did not show up"),
   round: () => "The round time is over",
+  match: (won) => (won ? "You won the Match with a card effect" : "Your opponent won the Match with a card effect"),
 };
 
 // Impegni dell'arbitro presi prima di ogni duello (impegno → parti dei giocatori): restano nel browser, così il
@@ -38,6 +40,15 @@ function saveProof(p) {
   all[p.commit] = { rands: p.rands, at: Date.now() };
   const keep = Object.entries(all).sort((a, b) => b[1].at - a[1].at).slice(0, 300);
   localStorage.setItem(PROOFS_KEY, JSON.stringify(Object.fromEntries(keep)));
+}
+
+/** Carte personalizzate del replay, con l'artwork che ho (mie o ricevute), se ci sta. */
+function replayCards(list) {
+  const cards = (Array.isArray(list) ? list : []).map((c) => {
+    const have = getCustomCard(c?.code);
+    return have?.art && have.script === c.script ? { ...c, art: have.art } : c;
+  });
+  return JSON.stringify(cards).length <= 250_000 ? cards : cards.map((c) => ({ ...c, art: null }));
 }
 
 const matchTitle = (m) => (m.won ? "Match won" : m.score && m.score[0] === m.score[1] ? "Match drawn" : "Match lost");
@@ -62,7 +73,7 @@ export async function closeMatch(m, bestOf) {
     if (!(await checkSeed(proof && { commit: await commitOf(g.rand), rands: proof.rands }, g.rand, duel))) bad.push(k + 1);
     try {
       const winner = g.winner === 0 || g.winner === 1 ? g.winner : null;
-      saveReplay({ custom: [], mode: "Prize", names: g.replay.names, me: g.me, duel, history: g.replay.history.map(dec), winner, result: winner === g.me ? "Victory" : winner == null ? "Draw" : "Defeat", game: bestOf > 1 ? k + 1 : undefined });
+      saveReplay({ custom: replayCards(g.replay.custom), mode: "Prize", names: g.replay.names, me: g.me, duel, history: g.replay.history.map(dec), winner, result: winner === g.me ? "Victory" : winner == null ? "Draw" : "Defeat", game: bestOf > 1 ? k + 1 : undefined });
     } catch (e) {
       console.warn("replay not saved", e);
     }
@@ -90,6 +101,8 @@ export async function playPrizeMatch(app, link, opts) {
   const o = opts.options ?? {};
   const series = newSeries(o.bestOf ?? 1);
   let deck = { main: [...opts.list.main], extra: [...opts.list.extra], side: [...opts.list.side] };
+  // Le mie carte personalizzate, per l'arbitro (che le carica nel motore): se le regole le permettono.
+  const custom = o.allowUnofficial ? await customCardsForSending([...opts.list.main, ...opts.list.extra, ...opts.list.side], 250_000).catch(() => []) : [];
   const finish = async (res, m) => {
     al.close();
     if (m) await closeMatch(m, series.bestOf);
@@ -98,7 +111,7 @@ export async function playPrizeMatch(app, link, opts) {
   for (;;) {
     let start;
     try {
-      start = await joinArbiter(al, { name: opts.name ?? settings.name, deck, list: opts.list, salt: opts.salt, sleeve: validSleeve(settings.sleeve), pendulum: pendulumIcons(), moai: moaiConfig(), chooseFirst });
+      start = await joinArbiter(al, { name: opts.name ?? settings.name, deck, list: opts.list, salt: opts.salt, custom, sleeve: validSleeve(settings.sleeve), pendulum: pendulumIcons(), moai: moaiConfig(), chooseFirst });
     } catch (e) {
       await alertModal("Match interrupted", al.closed ? "The connection to the arbiter was lost. Press Play the Match again to come back." : e.message);
       return finish(null);
