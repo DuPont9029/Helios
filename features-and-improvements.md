@@ -121,6 +121,9 @@ Tre sezioni:
 - [ ] **Con il wallet del browser collegato c'è solo quello per Ethereum**: se è collegato MetaMask (o OneKey, Rabby…), nella finestra Wallets il wallet ETH derivato dalle parole di Helios non si mostra più (restano Monero e il wallet del browser) e per username e card NFT si paga e si firma solo con il wallet del browser ("My Helios wallet" non viene proposto). Scollegando il wallet del browser torna il wallet ETH di Helios.
 - [ ] **Le parole sono l'account**: entrando con le 12 parole (o KeyTag, nsec, backup con password) si ritrova tutto l'account: username on-chain, scheda (immagine, frase, colori, mazzi scelti), rating, amici, mazzi e card personalizzate; i dati della scheda del profilo di prima non restano. Se il wallet del browser collegato (MetaMask…) ha uno username registrato con un altro account, la finestra Wallets lo dice ("This wallet is DuPont9029 #1 on another Helios account") con il pulsante "Log in with the seed words"; se invece è dello stesso account, collegandolo lo username si prende subito.
 
+### App
+- [ ] **Release su Arweave**: workflow manuale `Arweave release` (Actions > Run workflow, con il tag): carica l'Helios.html della release su Arweave con Turbo (crediti o AR del wallet), sposta il nome ArNS (su Solana, chiave controller dell'ANT) sul nuovo file e aggiunge il link alle note della release. Servono i secret ARWEAVE_JWK e SOLANA_KEYPAIR e la variabile ARNS_NAME.
+
 ---
 
 ## 3. Implementate e verificate
