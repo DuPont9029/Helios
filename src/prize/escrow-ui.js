@@ -3,7 +3,7 @@
 import { h, icon } from "../ui/dom.js";
 import { openModal, toast, confirmModal } from "../ui/modal.js";
 import { copyText } from "../net/clipboard.js";
-import { escrowOf, defaultPayout, isMoneroAddress, startEscrow, xmrNode } from "./escrow-run.js";
+import { escrowOf, defaultPayout, isMoneroAddress, startEscrow } from "./escrow-run.js";
 import { fromAtomic } from "./escrow.js";
 
 /** Indirizzo per premi e rimborsi, scelto all'iscrizione (proposto: quello delle impostazioni o del profilo). */
@@ -46,7 +46,6 @@ export function escrowPanel(t, ctx) {
   if (!e) return h("div.prize-escrow", h("span.muted.small", icon("hourglass_top"), " Loading the deposits…"));
   const { view, status } = e;
   const out = [];
-  if (!xmrNode()) out.push(h("p.prize-warn", icon("warning"), " No Monero node: set one that allows browser requests (CORS) in Settings → Prize tournaments, or the deposits cannot move."));
   const regs = view.escrowPlayers.filter((p) => !view.refund(p) || view.players.includes(p));
   const ok = regs.filter((p) => view.depOk(p));
   out.push(h("div.prize-row", h("span", "Confirmed deposits"), h("b", `${ok.length} of ${regs.length}`)));

@@ -86,8 +86,7 @@ let askHook = null; // UI: (invito) → Promise<bool>
 /** La UI che chiede all'arbitro se accetta un invito (prize/ui.js). */
 export const onArbiterInvite = (fn) => (askHook = fn);
 
-// Senza un nodo Monero (impostazioni) l'arbitro non potrebbe firmare: non è disponibile.
-export const arbiterAvailable = () => prizeUnlocked() && settings.arbiterAvailable === true && hasUsername() && !!String(settings.xmrPrizeNode ?? "").trim();
+export const arbiterAvailable = () => prizeUnlocked() && settings.arbiterAvailable === true && hasUsername();
 
 /** Da chiamare all'avvio e quando cambia l'impostazione: annunci e inviti. */
 export function startArbiter() {

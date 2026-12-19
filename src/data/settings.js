@@ -37,7 +37,7 @@ const DEFAULTS = {
   ranked: false, // duelli online classificati (ELO): conta solo se lo attivano entrambi (vedi src/net/elo.js)
   eloRelays: "", // relay Nostr della classifica, uno per riga; vuoto = quelli predefiniti
   arbiterAvailable: false, // tornei a premi (nascosti): disponibile come arbitro mentre l'app è aperta (src/prize/arbiters.js)
-  xmrPrizeNode: "", // tornei a premi: nodo Monero con CORS (nessun nodo predefinito)
+  xmrPrizeNode: "", // tornei a premi: nodo Monero con CORS; vuoto = nodi pubblici (prize/xmr-nodes.js)
   xmrPrizePayout: "", // tornei a premi: indirizzo per premi, rimborsi e fee; vuoto = quello delle parole del profilo
   showOnline: true, // amici: mostrare quando si è online (src/net/social.js)
   allowSpectators: true, // amici: possono guardare i propri duelli (CPU e online) e segnalare gli errori (src/net/spectate.js)

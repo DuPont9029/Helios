@@ -1,6 +1,6 @@
 // Interfaccia dei tornei a premi (nascosta finché non si sblocca, vedi unlock.js): sezione delle impostazioni,
 // campi nella creazione del torneo, sorteggio degli arbitri, invito per l'arbitro, riquadro nella pagina del torneo.
-// Monero veri (mainnet): il nodo lo sceglie ognuno nelle impostazioni (deve permettere le richieste dal browser).
+// Monero veri (mainnet): un nodo pubblico con CORS (prize/xmr-nodes.js) o quello delle impostazioni.
 import { h, icon } from "../ui/dom.js";
 import { openModal, toast } from "../ui/modal.js";
 import { settings } from "../data/settings.js";
@@ -9,9 +9,6 @@ import { prizeUnlocked, lockPrize } from "./unlock.js";
 import { startArbiter, stopArbiter, onArbiterInvite, drawArbiters, arbiterScores, INVITE_S, hasUsername } from "./arbiters.js";
 
 export const NEED_NAME = "Prize tournaments need a username (Settings → Profile → Username): it keeps fake accounts out.";
-export const NEED_NODE = "Prize tournaments need a Monero node that allows browser requests (CORS): set it in Settings → Prize tournaments.";
-/** Nodo Monero delle impostazioni (nessun nodo predefinito). */
-export const prizeNode = () => String(settings.xmrPrizeNode ?? "").trim();
 import { saveMyTour } from "../net/tcg-tour.js";
 import { addDuty } from "./duty.js";
 
@@ -55,18 +52,13 @@ export function prizeSettingsBox(redraw) {
     h("h3", icon("toll"), " Prize tournaments"),
     h("p.muted.small", `Tournaments with a Monero prize pot (real XMR). You choose it when you create a tournament.`),
     hasUsername() ? null : h("p.prize-warn", icon("badge"), ` ${NEED_NAME}`),
-    prizeNode() ? null : h("p.prize-warn", icon("dns"), ` ${NEED_NODE}`),
     h(
       "label.check",
       h("input", {
         type: "checkbox",
         disabled: !hasUsername(),
-        checked: settings.arbiterAvailable === true && hasUsername() && !!prizeNode(),
+        checked: settings.arbiterAvailable === true && hasUsername(),
         onchange: (e) => {
-          if (e.target.checked && !prizeNode()) {
-            e.target.checked = false;
-            return toast(NEED_NODE, { kind: "error" });
-          }
           settings.arbiterAvailable = e.target.checked;
           startArbiter();
         },
@@ -78,7 +70,7 @@ export function prizeSettingsBox(redraw) {
     h(
       "label.field",
       h("span", "Monero node"),
-      h("input.input", { value: settings.xmrPrizeNode ?? "", placeholder: "A node that allows browser requests (CORS), e.g. your own", "data-no-unlock": "", oninput: (e) => (settings.xmrPrizeNode = e.target.value.trim()) })
+      h("input.input", { value: settings.xmrPrizeNode ?? "", placeholder: "Empty = a public node that allows browser requests (CORS)", "data-no-unlock": "", oninput: (e) => (settings.xmrPrizeNode = e.target.value.trim()) })
     ),
     h(
       "label.field",
@@ -168,7 +160,6 @@ export function prizeCreateFields() {
     read() {
       if (!on.checked) return null;
       if (!hasUsername()) throw new Error(NEED_NAME);
-      if (!prizeNode()) throw new Error(NEED_NODE);
       const e = cleanXmr(entry.value);
       if (!e) throw new Error("The entry fee is not a valid amount of XMR");
       return { net: PRIZE_NET, entry: e, split: SPLITS[split.value].split, feePct: Math.max(0, Math.min(MAX_FEE, +fee.value || 0)), minScore: Math.max(0, Math.min(100, Math.round(+minScore.value) || 0)) };

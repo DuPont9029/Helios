@@ -20,6 +20,7 @@ import { settings } from "../data/settings.js";
 import { prizeUnlocked } from "./unlock.js";
 import { myDuties } from "./duty.js";
 import { EscrowEngine, buildView } from "./escrow.js";
+import { pickNode } from "./xmr-nodes.js";
 import { prizeOf, PRIZE_NET } from "./ui.js";
 
 const KIND = 30078;
@@ -34,8 +35,6 @@ const pool = () => sharedPool() ?? (ownPool ??= new SimplePool({ enablePing: tru
 
 // ---------------------------------------------------------------- nodo
 
-/** Nodo Monero: solo quello delle impostazioni (deve permettere le richieste dal browser, CORS). */
-export const xmrNode = () => String(settings.xmrPrizeNode ?? "").trim();
 
 /** Indirizzo per premi e rimborsi: quello delle impostazioni o quello delle parole del profilo. */
 export function defaultPayout() {
@@ -55,7 +54,7 @@ const ensureWallets = () =>
   (walletsReady ??= (async () => {
     const { initWallets } = await import("./xmr-client.js");
     const sk = identity().sk;
-    await initWallets({ key: fromHex(await sha256Hex(`helios-escrow-key|${sk}`)), password: await sha256Hex(`helios-escrow-pw|${sk}`), net: PRIZE_NET, server: xmrNode() });
+    await initWallets({ key: fromHex(await sha256Hex(`helios-escrow-key|${sk}`)), password: await sha256Hex(`helios-escrow-pw|${sk}`), net: PRIZE_NET, server: await pickNode() });
     return import("./xmr-client.js");
   })());
 

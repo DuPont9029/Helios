@@ -16,13 +16,13 @@ import {
   publishListing, fetchListings, openTcgTour, NO_SHOW_MS, tourSeed,
 } from "../net/tcg-tour.js";
 import { publishRecord } from "../net/tournament-store.js";
-import { prizeCreateFields, prizeOf, prizePanel, runArbiterDraw, NEED_NAME, NEED_NODE } from "../prize/ui.js";
+import { prizeCreateFields, prizeOf, prizePanel, runArbiterDraw, NEED_NAME } from "../prize/ui.js";
 import { hasUsername } from "../prize/arbiters.js";
 import { prizeUnlocked } from "../prize/unlock.js";
 import { verifiedName, provisionalName } from "../net/names.js";
 import { reviewArbiters } from "../prize/duty.js";
 import { askPayout, escrowPanel, cancelPrizeTour } from "../prize/escrow-ui.js";
-import { escrowOf, onEscrow, xmrNode } from "../prize/escrow-run.js";
+import { escrowOf, onEscrow } from "../prize/escrow-run.js";
 import { deskMessage, deskMatches, arbiterOrder } from "../prize/arbiter-desk.js";
 import { playPrizeMatch } from "../prize/arbiter-play.js";
 import { cardsHash, deckCustomCards } from "../prize/arbiter-duel.js";
@@ -291,7 +291,6 @@ export function showTournament(app, codeIn, { draw = false } = {}) {
   async function register() {
     if (isPrize() && !prizeUnlocked()) return;
     if (isPrize() && !hasUsername()) return alertModal("Username needed", NEED_NAME);
-    if (isPrize() && !xmrNode()) return alertModal("Monero node needed", NEED_NODE);
     if (isPrize() && verif.get(T().host) === null) return alertModal("Not a valid prize tournament", "The organizer has no verified username.");
     const decks = loadDecks();
     if (!decks.length) return alertModal("No Decks", "Build a Deck first.");

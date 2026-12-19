@@ -3,6 +3,7 @@
 // firme non bloccano la pagina. I portafogli restano nel browser (IndexedDB), cifrati con una chiave che viene dalla
 // chiave del profilo.
 import { wrapWallet } from "./xmr-wallet.js";
+import { nextNode } from "./xmr-nodes.js";
 
 let lib = null;
 let cfg = null; // { key (CryptoKey), password, net, server }
@@ -37,8 +38,33 @@ const idb = async (mode, fn) => {
 /** key: 32 byte (dalla chiave del profilo); password: del portafoglio; net: "mainnet"; server: URL del nodo. */
 export async function initWallets({ key, password, net, server }) {
   cfg = { key: await crypto.subtle.importKey("raw", key, "AES-GCM", false, ["encrypt", "decrypt"]), password, net, server };
+  await useServer(server);
+}
+
+async function useServer(server) {
+  cfg.server = server;
   for (const { raw } of open.values()) await raw.setDaemonConnection(server).catch(() => {});
 }
+
+// Errore del nodo (non del portafoglio): si prova con un altro nodo, una volta.
+const NODE_ERR = /network|fetch|connect|timeout|timed out|daemon|refused|abort|http|status/i;
+const withFailover = (w) => {
+  for (const k of ["sync", "submit", "createTx"]) {
+    const f = w[k];
+    w[k] = async (...a) => {
+      try {
+        return await f(...a);
+      } catch (e) {
+        if (!NODE_ERR.test(String(e?.message ?? e))) throw e;
+        const next = await nextNode();
+        if (next === cfg.server) throw e;
+        await useServer(next);
+        return f(...a);
+      }
+    };
+  }
+  return w;
+};
 
 // Portafoglio salvato: [4 byte lunghezza delle chiavi][chiavi][cache], cifrato (AES-GCM).
 async function store(wid, raw) {
@@ -59,9 +85,16 @@ async function load(wid) {
   return { keysData: plain.slice(4, 4 + n), cacheData: plain.slice(4 + n) };
 }
 
+const nodeHeight = async () => {
+  const r = await fetch(`${cfg.server.replace(/\/$/, "")}/json_rpc`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: "0", method: "get_info" }), signal: AbortSignal.timeout(10000) });
+  const h = (await r.json())?.result?.height;
+  if (!h) throw new Error("node: no height");
+  return h;
+};
+
 const base = (m) => ({ networkType: m.MoneroNetworkType.parse(cfg.net), password: cfg.password, server: { uri: cfg.server } });
 const keep = (m, wid, raw) => {
-  const w = wrapWallet(raw, m, cfg.password);
+  const w = withFailover(wrapWallet(raw, m, cfg.password));
   open.set(wid, { raw, w });
   return w;
 };
@@ -71,8 +104,10 @@ export async function createWallet(wid) {
   const m = await moneroTs();
   const raw = await m.createWalletFull(base(m));
   // Un portafoglio nuovo non ha monete vecchie: si legge la blockchain da adesso (non dal primo blocco).
-  const info = await fetch(`${cfg.server.replace(/\/$/, "")}/json_rpc`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: "0", method: "get_info" }) }).then((r) => r.json());
-  const height = info?.result?.height ?? 0;
+  const height = await nodeHeight().catch(async () => {
+    await useServer(await nextNode());
+    return nodeHeight();
+  });
   await raw.setRestoreHeight(Math.max(0, height - 5));
   const w = keep(m, wid, raw);
   await store(wid, open.get(wid).raw);
