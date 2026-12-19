@@ -1,9 +1,10 @@
 # Pubblicazione di Helios.html su Arweave, solo a mano (Actions > Arweave release > Run workflow) e solo per le
-# release scelte: prende il file già allegato alla release, lo carica con Turbo, sposta il nome ArNS e scrive il
-# link nelle note della release.
-# Secret: ARWEAVE_JWK (wallet Arweave in JSON, paga il caricamento con crediti Turbo o AR) e SOLANA_KEYPAIR
+# release scelte: prende il file già allegato alla release, lo mette come Helios-<tag>.html nella cartella
+# "website versions" del drive ArDrive di Helios (caricato con Turbo), sposta il nome ArNS e scrive il link nelle
+# note della release.
+# Secret: ARWEAVE_JWK (wallet Arweave in JSON, proprietario del drive: paga con crediti Turbo o AR) e SOLANA_KEYPAIR
 # (chiave Solana come array JSON di 64 byte, controller dell'ANT: ArNS vive su Solana e serve un po' di SOL).
-# Variabili: ARNS_NAME (il nome ArNS, obbligatoria), SOLANA_RPC (facoltativa, default mainnet-beta pubblico).
+# Variabili: ARDRIVE_FOLDER_ID (ID della cartella, drive pubblico) e ARNS_NAME (il nome ArNS), obbligatorie; SOLANA_RPC (facoltativa, default mainnet-beta pubblico).
 name: Arweave release
 
 on:
@@ -44,7 +45,7 @@ jobs:
         run: |
           mkdir "$RUNNER_TEMP/ar" && cd "$RUNNER_TEMP/ar"
           npm init -y > /dev/null
-          npm install --no-audit --no-fund @ardrive/turbo-sdk@2 @ar.io/sdk@4 @solana/kit@6
+          npm install --no-audit --no-fund @ardrive/turbo-sdk@2 @ar.io/sdk@4 @solana/kit@6 ardrive-core-js@5
           cp "$GITHUB_WORKSPACE/scripts/arweave-publish.mjs" .
 
       - name: Upload and update ArNS
@@ -52,6 +53,7 @@ jobs:
         working-directory: ${{ runner.temp }}/ar
         env:
           ARWEAVE_JWK: ${{ secrets.ARWEAVE_JWK }}
+          ARDRIVE_FOLDER_ID: ${{ vars.ARDRIVE_FOLDER_ID }}
           SOLANA_KEYPAIR: ${{ secrets.SOLANA_KEYPAIR }}
           ARNS_NAME: ${{ vars.ARNS_NAME }}
           SOLANA_RPC: ${{ vars.SOLANA_RPC }}
