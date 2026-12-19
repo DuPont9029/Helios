@@ -119,22 +119,37 @@ export function deriveTour(records, code, host, now = Date.now()) {
   if (!info) return null;
   const start = fromHost("start").filter((r) => Array.isArray(r.players)).sort((a, b) => a.at - b.at)[0] ?? null;
   const kicked = new Set(fromHost("kick").map((r) => r.id));
+  // Tornei a premi: gli arbitri sorteggiati dall'host (prize/arbiters.js). Un arbitro non può giocare.
+  const arbRec = fromHost("arbiters").filter((r) => Array.isArray(r.list) && r.list.length >= 3 && r.list.length <= 5 && Number.isInteger(r.threshold)).sort((a, b) => a.at - b.at)[0];
+  const arbiters = arbRec
+    ? {
+        list: arbRec.list.filter((a) => a && /^[0-9a-f]{64}$/.test(a.pk)).map((a) => ({ pk: a.pk, name: String(a.name ?? "").slice(0, 40) || "Arbiter", score: Math.max(0, Math.min(100, Math.round(+a.score) || 0)) })),
+        threshold: Math.max(2, Math.min(5, arbRec.threshold)),
+        at: arbRec.at,
+      }
+    : null;
+  for (const a of arbiters?.list ?? []) kicked.add(a.pk);
   // Iscrizioni: l'ultima di ogni giocatore (unreg la toglie); dopo l'inizio contano solo quelle dello start.
   const regs = new Map();
   for (const r of records.filter((x) => x.type === "reg" || x.type === "unreg").sort((a, b) => a.at - b.at)) {
     if (start && r.at > start.at) continue;
     if (r.type === "reg" && kicked.has(r.pk)) continue;
-    if (r.type === "reg" && typeof r.hash === "string") regs.set(r.pk, { pk: r.pk, name: String(r.name ?? "").slice(0, 40) || "Duelist", hash: r.hash, at: regs.get(r.pk)?.at ?? r.at });
+    if (r.type === "reg" && typeof r.hash === "string") regs.set(r.pk, { pk: r.pk, name: String(r.name ?? "").slice(0, 40) || "Duelist", hash: r.hash, cards: typeof r.cards === "string" && /^[0-9a-f]{64}$/.test(r.cards) ? r.cards : null, at: regs.get(r.pk)?.at ?? r.at });
     else regs.delete(r.pk);
   }
   const players = start ? [...new Set(start.players.filter((p) => typeof p === "string" && /^[0-9a-f]{64}$/.test(p)))] : [...regs.values()].sort((a, b) => a.at - b.at).map((r) => r.pk);
   const names = new Map([...regs.values()].map((r) => [r.pk, r.name]));
   for (const [pk, n] of Object.entries(start?.names && typeof start.names === "object" ? start.names : {})) names.set(pk, String(n).slice(0, 40));
-  const out = { info, host, regs, start, players, names, results: new Map(), disputes: [], drops: new Map(), state: null };
+  const out = { info, host, regs, start, players, names, arbiters, results: new Map(), disputes: [], drops: new Map(), state: null };
   if (!start) return out;
   const isPlayer = new Set(players);
   const dropRecs = records.filter((x) => x.type === "drop" && isPlayer.has(x.pk));
-  const decided = new Map(fromHost("decide").filter((r) => isWins(r.wins)).map((r) => [r.id, r]));
+  // Tornei a premi: i risultati li firma l'arbitro che ha eseguito il duello (prize/arbiter-desk.js); l'host non
+  // decide, i giocatori possono solo concedere (ritiro).
+  const decided = arbiters ? new Map() : new Map(fromHost("decide").filter((r) => isWins(r.wins)).map((r) => [r.id, r]));
+  const arbSet = new Set(arbiters?.list.map((a) => a.pk) ?? []);
+  const byArb = new Map();
+  for (const r of records.filter((x) => x.type === "result" && arbSet.has(x.pk) && isWins(x.wins) && typeof x.id === "string").sort((a, b) => a.created - b.created)) if (!byArb.has(r.id)) byArb.set(r.id, r);
   const byId = new Map();
   const ownRound = new Map(); // giocatore → ultimo turno svizzero di cui ha mandato un risultato
   for (const r of records.filter((x) => x.type === "result" && isPlayer.has(x.pk))) {
@@ -180,6 +195,17 @@ export function deriveTour(records, code, host, now = Date.now()) {
       if (d) {
         next.set(m.id, { wins: d.wins, by: "host" });
         doneAt.set(m.id, d.created * 1000);
+        continue;
+      }
+      if (arbiters) {
+        const ar = byArb.get(m.id);
+        // Ritiro: chi si ritira concede la partita (il suo record la dà vinta all'avversario).
+        const conceded = (byId.get(m.id) ?? []).find((r) => r.why === "drop" && ((r.pk === m.a && r.wins[0] < r.wins[1]) || (r.pk === m.b && r.wins[1] < r.wins[0])));
+        const use = ar ?? conceded;
+        if (use) {
+          next.set(m.id, { wins: use.wins, why: use.why, by: ar ? "arbiter" : undefined });
+          doneAt.set(m.id, use.created * 1000);
+        }
         continue;
       }
       const recs = (byId.get(m.id) ?? []).filter((r) => r.pk === m.a || r.pk === m.b);
@@ -304,6 +330,13 @@ export function openTcgTour(code, hooks) {
     net?.broadcast({ t: "rec" });
   };
   t.online = (pk) => pk === me() || t.presence.has(pk);
+  /** Messaggio a un partecipante collegato alla stanza (false se non c'è). */
+  t.sendTo = (pk, msg) => {
+    const p = t.presence.get(pk);
+    if (!p || !net) return false;
+    net.send(p.peer, msg);
+    return true;
+  };
   t.challenge = async (pk) => {
     const p = t.presence.get(pk);
     const name = t.tour?.names.get(pk) ?? "Your opponent";
@@ -390,6 +423,10 @@ export function openTcgTour(code, hooks) {
         break;
       case "ch-no":
         t.waiting.get(msg.id)?.({ ok: false, why: msg.why });
+        break;
+      default:
+        // Altri messaggi (es. i duelli eseguiti dall'arbitro, prize/arbiter-desk.js): a chi apre il torneo.
+        if (typeof msg.t === "string" && msg.t.startsWith("arb-")) t.hooks.message?.(msg, t.peers.get(from) ?? null);
         break;
       case "ch-go": {
         if (t.pendingGo?.id !== msg.id) return;

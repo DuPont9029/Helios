@@ -329,3 +329,29 @@ function bracketState(ms, bracket, base) {
   const done = !!final?.done;
   return { ...base, bracket: ms, current: ms.filter((m) => m.ready), done, winner: done ? final.winner : null };
 }
+
+/**
+ * Ordine finale per i premi: [pk] dal primo all'ultimo. Svizzera senza top cut: la classifica. Con un tabellone:
+ * il vincitore, poi chi è uscito più tardi (conta l'ultima sconfitta, così vale anche per la doppia eliminazione:
+ * la seconda sconfitta è quella che elimina); a pari turno la classifica svizzera (top cut) o la posizione di partenza.
+ * Chi non è entrato nel tabellone viene dopo, in ordine di classifica.
+ */
+export function placements(state) {
+  const table = state.standings ? state.standings.map((r) => r.pk) : null;
+  if (!state.bracket) return table ?? [];
+  const base = table ?? state.seeds ?? [];
+  const rank = new Map(base.map((pk, i) => [pk, i]));
+  // Posizione di un turno del tabellone (stesso turno = stessa posizione): l'ordine dei nodi è quello di gioco.
+  const turnPos = new Map();
+  state.bracket.forEach((m, i) => {
+    const k = `${m.stage}|${m.round}`;
+    if (!turnPos.has(k)) turnPos.set(k, i);
+  });
+  const lastLoss = new Map();
+  for (const m of state.bracket) if (m.done && m.loser) lastLoss.set(m.loser, Math.max(lastLoss.get(m.loser) ?? -1, turnPos.get(`${m.stage}|${m.round}`)));
+  const seeds = state.seeds ?? [];
+  const inBracket = seeds.filter((pk) => pk && pk !== state.winner).sort((a, b) => (lastLoss.get(b) ?? -1) - (lastLoss.get(a) ?? -1) || (rank.get(a) ?? 1e9) - (rank.get(b) ?? 1e9));
+  const head = state.winner ? [state.winner, ...inBracket] : inBracket;
+  const seen = new Set(head);
+  return [...head, ...base.filter((pk) => !seen.has(pk))];
+}

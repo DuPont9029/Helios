@@ -25,6 +25,8 @@ import { eloRelays } from "../net/elo.js";
 import { uploadHistory, rememberUpload, forgetUpload } from "../data/uploads.js";
 import { fieldList, fieldsBase, fieldFiles, isZip, storedSize, forgetZips, useZipFile, BUILD_FIELDS_URL, BUILTIN_FIELDS } from "../data/fields3d.js";
 import { COACHING, CARD_TOOLS } from "../data/features.js";
+import { watchUnlock } from "../prize/unlock.js";
+import { prizeSettingsBox, setupArbiterInvites } from "../prize/ui.js";
 
 /** Copia un testo segreto: prima si conferma. */
 async function copySecret(title, message, text) {
@@ -957,6 +959,8 @@ export function showSettings(app) {
   const area = (k) => h("textarea.input", { rows: 3, value: settings[k] ?? "", oninput: (e) => (settings[k] = e.target.value) });
   const check = (k, label) => h("label.check", h("input", { type: "checkbox", checked: !!settings[k], onchange: (e) => (settings[k] = e.target.checked) }), label);
   const iceOut = h("pre.ice-out", "");
+  // Sezione dei tornei a premi (solo se sbloccati).
+  const prizeBox = prizeSettingsBox(() => showSettings(app));
   accountRedraw = () => {
     if (root.querySelector(".page.settings")) showSettings(app);
   };
@@ -970,7 +974,7 @@ export function showSettings(app) {
         h(
           "section.card-box",
           h("h3", "General"),
-          field("Duelist name", text("name", { maxLength: 24, onchange: () => schedulePublish(), readOnly: NAMES_CONFIG.address !== "", title: NAMES_CONFIG.address ? "Your name is your username: change it in Profile → Username" : "" })),
+          field("Duelist name", text("name", { "data-no-unlock": "", maxLength: 24, onchange: () => schedulePublish(), readOnly: NAMES_CONFIG.address !== "", title: NAMES_CONFIG.address ? "Your name is your username: change it in Profile → Username" : "" })),
           field("Card image URL", text("imageUrl"), "{code} = card code. If an image is unavailable, a CSS frame is drawn instead."),
           field("Animation speed", h("input", { type: "range", min: 0, max: 2, step: 0.25, value: settings.animSpeed, oninput: (e) => (settings.animSpeed = +e.target.value) }), "0 = off"),
           check("autoPlace", "Auto-pick the zone when summoning/setting"),
@@ -1006,6 +1010,7 @@ export function showSettings(app) {
           field("CORS proxy", text("corsProxy", { placeholder: "https://api.cors.lol/?url={url}" }), "{url} = the yugiohmeta address. Empty = only the meta that comes with the site."),
           field("Proxy key", text("corsProxyKey", { type: "password", autocomplete: "off" }), "Private key of the proxy, sent as the X-API-Key header. Stored only in this browser.")
         ),
+        prizeBox,
         h("section.card-box", h("h3", "AI (custom cards)"), h("p.muted.small", "With an AI key, the custom card editor can generate cards from a description: data, text and Lua script."), ...aiKeyFields(field)),
         h(
           "section.card-box",
@@ -1018,6 +1023,11 @@ export function showSettings(app) {
     )
   );
   masonry(root.querySelector(".settings-grid"));
+  // Tornei a premi nascosti: la parola in una casella (tranne nome e username) li sblocca (prize/unlock.js).
+  watchUnlock(root, () => {
+    setupArbiterInvites();
+    showSettings(app);
+  });
 }
 
 /**
