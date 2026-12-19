@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Helios on Arweave</title>
+<style>
+  body { font: 15px/1.5 system-ui, sans-serif; max-width: 720px; margin: 40px auto; padding: 0 20px; background: #101318; color: #e6e8eb; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .sub { color: #9aa3ad; margin-top: 0; }
+  section { border: 1px solid #2a3038; border-radius: 10px; padding: 14px 18px; margin: 14px 0; }
+  section.done { border-color: #2f6b45; }
+  section.off { opacity: .45; pointer-events: none; }
+  h2 { font-size: 16px; margin: 0 0 8px; }
+  code { background: #1c2128; padding: 1px 5px; border-radius: 4px; word-break: break-all; }
+  button { background: #3b6fd8; color: #fff; border: 0; border-radius: 6px; padding: 7px 14px; margin: 4px 6px 4px 0; cursor: pointer; font: inherit; }
+  button:disabled { background: #39414c; cursor: default; }
+  input { background: #1c2128; color: inherit; border: 1px solid #39414c; border-radius: 6px; padding: 6px 8px; font: inherit; }
+  .msg { margin-top: 6px; color: #9aa3ad; white-space: pre-wrap; }
+  .err { color: #ff8a80; }
+  .ok { color: #7ddc9a; }
+  a { color: #8ab4ff; }
+</style>
+</head>
+<body>
+<h1>Helios on Arweave</h1>
+<p class="sub" id="summary">Loading...</p>
+
+<section id="s-eth">
+  <h2>1. Drive wallet (Ethereum)</h2>
+  <div>The drive's Arweave wallet is derived from a signature, as ArDrive does. It stays in memory on this computer and is used only if it owns the drive.</div>
+  <div id="eth-wallets"></div>
+  <div id="eth-password" hidden>
+    This MetaMask account may use an ArDrive password (accounts made before ArDrive 3.0):
+    <input type="password" id="pw" placeholder="ArDrive password"> <button id="pw-btn">Sign with password</button>
+  </div>
+  <div class="msg" id="eth-msg"></div>
+</section>
+
+<section id="s-upload" class="off">
+  <h2>2. Upload to the drive</h2>
+  <div id="upload-info"></div>
+  <button id="upload-btn">Upload</button>
+  <div class="msg" id="upload-msg"></div>
+</section>
+
+<section id="s-sol" class="off">
+  <h2>3. ArNS name (Solana)</h2>
+  <div id="arns-info"></div>
+  <div id="sol-wallets"></div>
+  <div class="msg" id="sol-msg"></div>
+</section>
+
+<section id="s-notes" class="off">
+  <h2>4. Release notes</h2>
+  <button id="notes-btn">Add the link to the release notes</button>
+  <button id="finish-btn">Finish</button>
+  <div class="msg" id="notes-msg"></div>
+</section>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const api = async (p, body) => {
+  const r = await fetch(p, body === undefined ? {} : { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const j = await r.json();
+  if (j.error && !('sign' in j) && !('done' in j)) throw new Error(j.error);
+  return j;
+};
+const say = (id, text, cls = '') => { $(id).className = 'msg ' + cls; $(id).textContent = text; };
+const done = (id) => $(id).classList.replace('off', 'done') || $(id).classList.add('done');
+const enable = (id) => $(id).classList.remove('off');
+const toHex = (bytes) => Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+const b64ToBytes = (b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+const bytesToB64 = (bytes) => btoa(String.fromCharCode(...bytes));
+let info;
+
+// --- Wallet Ethereum: EIP-6963 (MetaMask, Rabby, Helios Wallet...) o window.ethereum ---
+const ethProviders = new Map();
+window.addEventListener('eip6963:announceProvider', (e) => { ethProviders.set(e.detail.info.uuid, e.detail); renderEth(); });
+window.dispatchEvent(new Event('eip6963:requestProvider'));
+function renderEth() {
+  const list = [...ethProviders.values()];
+  if (!list.length && window.ethereum) list.push({ info: { name: 'Browser wallet' }, provider: window.ethereum });
+  $('eth-wallets').replaceChildren(...list.map((p) => {
+    const b = document.createElement('button');
+    b.textContent = `Sign in with ${p.info.name}`;
+    b.onclick = () => signEth(p.provider, 2);
+    return b;
+  }));
+  if (!list.length) $('eth-wallets').textContent = 'No Ethereum wallet found in this browser.';
+}
+let ethProvider, ethAddress;
+async function signEth(provider, version, password) {
+  try {
+    ethProvider = provider;
+    [ethAddress] = await provider.request({ method: 'eth_requestAccounts' });
+    const { message } = await api('/api/eth-message', { address: ethAddress, version, password });
+    say('eth-msg', 'Approve the signature in your wallet...');
+    const signature = await provider.request({ method: 'personal_sign', params: ['0x' + toHex(new TextEncoder().encode(message)), ethAddress] });
+    say('eth-msg', 'Deriving the Arweave wallet (about 30 seconds)...');
+    const r = await api('/api/eth-derive', { signature });
+    if (r.ok) {
+      say('eth-msg', `Drive wallet: ${r.derived}`, 'ok');
+      $('eth-password').hidden = true;
+      done('s-eth'); enable('s-upload');
+    } else if (version === 2) {
+      say('eth-msg', `This signature gives ${r.derived}, but the drive belongs to ${r.owner}. If your ArDrive account has a password, sign with it.`, 'err');
+      $('eth-password').hidden = false;
+    } else {
+      say('eth-msg', `With this password the wallet is ${r.derived}, not the drive owner ${r.owner}. Check the password or the MetaMask account.`, 'err');
+    }
+  } catch (e) { say('eth-msg', e.message, 'err'); }
+}
+$('pw-btn').onclick = () => signEth(ethProvider, 1, $('pw').value);
+
+// --- Caricamento ---
+$('upload-btn').onclick = async () => {
+  $('upload-btn').disabled = true;
+  say('upload-msg', 'Uploading...');
+  try {
+    const { txid } = await api('/api/upload', {});
+    $('upload-msg').className = 'msg ok';
+    $('upload-msg').innerHTML = `Uploaded: <a href="https://arweave.net/${txid}" target="_blank">arweave.net/${txid}</a>`;
+    done('s-upload'); enable('s-sol'); enable('s-notes');
+  } catch (e) { say('upload-msg', e.message, 'err'); $('upload-btn').disabled = false; }
+};
+
+// --- Wallet Solana: Wallet Standard (Phantom, Solflare, MetaMask...) ---
+const solWallets = [];
+const registry = { register: (...ws) => { solWallets.push(...ws); renderSol(); return () => {}; } };
+window.addEventListener('wallet-standard:register-wallet', (e) => e.detail(registry));
+window.dispatchEvent(new CustomEvent('wallet-standard:app-ready', { detail: registry }));
+function renderSol() {
+  const ok = solWallets.filter((w) => w.features['solana:signTransaction'] && w.chains.some((c) => c.startsWith('solana:')));
+  $('sol-wallets').replaceChildren(...ok.map((w) => {
+    const b = document.createElement('button');
+    b.textContent = `Sign with ${w.name}`;
+    b.onclick = () => signArns(w);
+    return b;
+  }));
+  if (!ok.length) $('sol-wallets').textContent = 'No Solana wallet found in this browser.';
+}
+async function signArns(wallet) {
+  try {
+    const { accounts } = await wallet.features['standard:connect'].connect();
+    const account = accounts.find((a) => a.address === info.arns.owner || info.arns.controllers.includes(a.address)) || accounts[0];
+    const c = await api('/api/sol-connect', { address: account.address });
+    if (!c.ok) { say('sol-msg', c.error, 'err'); return; }
+    say('sol-msg', 'Preparing the transaction...');
+    let ev = await api('/api/arns', {});
+    while (ev.sign) {
+      say('sol-msg', 'Approve the transaction in your wallet...');
+      let reply;
+      try {
+        const [out] = await wallet.features['solana:signTransaction'].signTransaction({ account, chain: 'solana:mainnet', transaction: b64ToBytes(ev.sign) });
+        reply = { signed: bytesToB64(out.signedTransaction) };
+      } catch (e) { reply = { error: e.message || 'Rejected' }; }
+      say('sol-msg', 'Sending...');
+      ev = await api('/api/arns-signed', reply);
+    }
+    if (ev.error) throw new Error(ev.error);
+    const host = info.arns.undername === '@' ? info.arns.name : `${info.arns.undername}_${info.arns.name}`;
+    $('sol-msg').className = 'msg ok';
+    $('sol-msg').innerHTML = `<a href="https://${host}.ar.io" target="_blank">${host}.ar.io</a> now points to this version (Solana tx ${ev.done}). Gateways may take up to 15 minutes.`;
+    done('s-sol');
+  } catch (e) { say('sol-msg', e.message, 'err'); }
+}
+
+// --- Note e fine ---
+$('notes-btn').onclick = async () => {
+  try { const { line } = await api('/api/notes', {}); say('notes-msg', `Added: ${line}`, 'ok'); $('notes-btn').disabled = true; }
+  catch (e) { say('notes-msg', e.message, 'err'); }
+};
+$('finish-btn').onclick = async () => { await api('/api/finish', {}); document.body.innerHTML = '<h1>Done</h1><p class="sub">The local server stopped and the derived key is gone. You can close this tab.</p>'; };
+
+(async () => {
+  try {
+    info = await api('/api/info');
+    $('summary').innerHTML = `Release <code>${info.tag}</code> (${info.sizeMb} MB) as <code>${info.file}</code> in "${info.folder.name}"`;
+    $('upload-info').innerHTML = `Drive owner <code>${info.folder.owner}</code><br>Cost about ${info.costAr} AR in Turbo credits, balance ${info.balanceAr} AR`;
+    $('arns-info').innerHTML = `Name <code>${info.arns.undername === '@' ? info.arns.name : info.arns.undername + '_' + info.arns.name}</code>, owner <code>${info.arns.owner}</code>`
+      + (info.arns.controllers.length ? `, controllers ${info.arns.controllers.map((c) => `<code>${c}</code>`).join(' ')}` : '');
+    renderEth(); renderSol();
+  } catch (e) { say('eth-msg', e.message, 'err'); }
+})();
+</script>
+</body>
+</html>

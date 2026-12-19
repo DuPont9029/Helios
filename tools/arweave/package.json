@@ -1,0 +1,14 @@
+{
+  "name": "helios-arweave-publish",
+  "private": true,
+  "type": "module",
+  "description": "Pubblicazione di Helios.html su Arweave e ArNS con la firma dei wallet del browser (npm run arweave)",
+  "dependencies": {
+    "@ar.io/sdk": "4.5.2",
+    "@ardrive/turbo-sdk": "2.2.0",
+    "@solana/kit": "6.10.0",
+    "ardrive-core-js": "5.4.1",
+    "bip39": "3.1.2",
+    "human-crypto-keys": "0.1.4"
+  }
+}

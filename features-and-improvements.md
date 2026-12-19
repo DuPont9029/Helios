@@ -122,7 +122,7 @@ Tre sezioni:
 - [ ] **Le parole sono l'account**: entrando con le 12 parole (o KeyTag, nsec, backup con password) si ritrova tutto l'account: username on-chain, scheda (immagine, frase, colori, mazzi scelti), rating, amici, mazzi e card personalizzate; i dati della scheda del profilo di prima non restano. Se il wallet del browser collegato (MetaMask…) ha uno username registrato con un altro account, la finestra Wallets lo dice ("This wallet is DuPont9029 #1 on another Helios account") con il pulsante "Log in with the seed words"; se invece è dello stesso account, collegandolo lo username si prende subito.
 
 ### App
-- [ ] **Release su Arweave**: workflow manuale `Arweave release` (Actions > Run workflow, con il tag): mette l'Helios.html della release come Helios-<tag>.html nella cartella "website versions" del drive ArDrive di Helios (caricato con Turbo, crediti o AR del wallet), sposta il nome ArNS (su Solana, chiave controller dell'ANT) sul nuovo file e aggiunge il link alle note della release. Servono i secret ARWEAVE_JWK (wallet del drive) e SOLANA_KEYPAIR e le variabili ARDRIVE_FOLDER_ID e ARNS_NAME.
+- [ ] **Release su Arweave**: `npm run arweave -- <tag>` (dal proprio computer) scarica l'Helios.html della release e apre una pagina su localhost: MetaMask firma il messaggio dell'account ArDrive e se ne ricava in memoria il wallet Arweave del drive (come fa ArDrive, versione 2 o con password), usato solo se è il proprietario della cartella "website versions"; il file va lì come Helios-<tag>.html con i crediti Turbo del drive; il wallet Solana (owner o controller) firma lo spostamento del nome ArNS; il link va nelle note della release. Nessuna chiave su GitHub o su disco. Cartella e nome in tools/arweave/config.json.
 
 ---
 
