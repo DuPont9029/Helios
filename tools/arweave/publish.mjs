@@ -1,7 +1,9 @@
+#!/usr/bin/env node
 // Pubblicazione di Helios.html su Arweave e ArNS, dal proprio computer e con la firma dei wallet del browser:
 // nessuna chiave salvata (né su GitHub né su disco).
 //
-//   npm run arweave -- [tag] [--undername nome]
+//   helios-arweave [tag] [--undername nome]   (da qualunque cartella, dopo npm run arweave:link)
+//   npm run arweave -- [tag] [--undername nome]   (dalla cartella del progetto)
 //
 // 1. Scarica l'Helios.html della release (gh) e apre una pagina su localhost.
 // 2. MetaMask (o un altro wallet Ethereum) firma il messaggio dell'account ArDrive: dalla firma si ricava, solo in
@@ -38,7 +40,8 @@ if (!config.folderId || !config.arnsName) {
   process.exit(1);
 }
 
-const gh = (...a) => execFileSync('gh', a, { encoding: 'utf8' }).trim();
+// gh lavora sempre nel repository di Helios, da qualunque cartella si lanci il comando
+const gh = (...a) => execFileSync('gh', a, { encoding: 'utf8', cwd: here }).trim();
 const tag = args[0] || gh('release', 'view', '--json', 'tagName', '-q', '.tagName');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'helios-arweave-'));
 console.log(`Scarico Helios.html della release ${tag}...`);

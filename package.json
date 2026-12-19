@@ -13,6 +13,7 @@
     "build": "vite build",
     "standalone": "node scripts/build-standalone.mjs",
     "arweave": "npm --prefix tools/arweave install --no-audit --no-fund --silent && node tools/arweave/publish.mjs",
+    "arweave:link": "npm --prefix tools/arweave install --no-audit --no-fund --silent && cd tools/arweave && npm link --no-audit --no-fund",
     "preview": "vite preview",
     "signal": "node server/signal.mjs",
     "test:core": "node scripts/smoke-test.mjs",
