@@ -23,6 +23,10 @@ import { verifiedName, provisionalName } from "../net/names.js";
 import { reviewArbiters } from "../prize/duty.js";
 import { askPayout, escrowPanel, cancelPrizeTour } from "../prize/escrow-ui.js";
 import { escrowOf, onEscrow } from "../prize/escrow-run.js";
+import { deskMessage, deskMatches, arbiterOrder } from "../prize/arbiter-desk.js";
+import { playPrizeMatch } from "../prize/arbiter-play.js";
+import { connectViaNostr } from "../net/nostr-room.js";
+import { resolveIceServers } from "../net/signaling.js";
 
 const STRUCTURES = {
   swiss: "Swiss rounds + top cut",
@@ -177,6 +181,7 @@ export function showTournament(app, codeIn, { draw = false } = {}) {
     toast: (m) => toast(m, { kind: "error" }),
     challenged: (pk) => challenged(pk),
     play: (link, host, pk) => playOnline(link, host, pk),
+    message: (msg, pk) => arbMessage(msg, pk),
   };
   if (active && active.code === code && !active.closed) active.hooks = hooks;
   else {
@@ -376,6 +381,10 @@ export function showTournament(app, codeIn, { draw = false } = {}) {
   /** La mia partita da giocare (o l'ultima stato): avversario, online, Play, assenza, ritiro. */
   function myMatchPanel(t) {
     const st = t.state;
+    if (t.arbiters?.list.some((a) => a.pk === me)) {
+      const n = deskMatches(code);
+      return h("div.tour-me", h("span.muted", `You are an arbiter of this tournament: keep Helios open, the Duels assigned to you run in this browser.${n ? ` Matches in progress: ${n}.` : ""}`));
+    }
     if (!t.players.includes(me)) return h("div.tour-me", h("span.muted", isHost() ? "You organize this tournament." : "You are watching this tournament."));
     if (t.drops.has(me)) return h("div.tour-me", h("span.muted", "You dropped from the tournament."));
     const all = [...(st.swissMatches ?? st.matches ?? []), ...(st.bracket ?? [])];
@@ -391,6 +400,20 @@ export function showTournament(app, codeIn, { draw = false } = {}) {
     const noShow = Date.now() - readyAt > NO_SHOW_MS;
     const timeLeft = t.info.roundTime && m.stage === "swiss" ? readyAt + t.info.roundTime * 60000 - Date.now() : null;
     const online = ctl.online(opp);
+    // Torneo a premi: la partita la esegue un arbitro (nessuno dei due vede le carte nascoste dell'altro).
+    if (t.arbiters) {
+      const arbOnline = t.arbiters.list.some((a) => ctl.online(a.pk));
+      return h(
+        "div.tour-me.active",
+        h("div.tour-me-head", h("span.muted.small", m.label ?? `Round ${m.round} · table ${m.table}`), h("b", `You vs ${nameOf(opp)}`), online ? h("span.tour-dot.on", { title: "Online" }) : h("span.tour-dot", { title: "Offline" }), timeLeft != null ? h("span.tour-time", icon("timer"), timeLeft > 0 ? ` ${Math.ceil(timeLeft / 60000)} min left` : " Time is up") : null),
+        h("p.muted.small", "An arbiter runs this Match and signs the result. If your opponent does not show up, the arbiter gives you the win."),
+        h(
+          "div.tour-actions",
+          h("button.btn.primary", { disabled: !arbOnline || ctl.busy || !local()?.deck, title: !local()?.deck ? "Your Deck is in another browser" : arbOnline ? "" : "No arbiter is online", onclick: () => playPrize(m) }, icon("gavel"), " Play the Match"),
+          dropButton(t)
+        )
+      );
+    }
     return h(
       "div.tour-me.active",
       h("div.tour-me-head", h("span.muted.small", m.label ?? `Round ${m.round} · table ${m.table}`), h("b", `You vs ${nameOf(opp)}`), online ? h("span.tour-dot.on", { title: "Online" }) : h("span.tour-dot", { title: "Offline" }), timeLeft != null ? h("span.tour-time", icon("timer"), timeLeft > 0 ? ` ${Math.ceil(timeLeft / 60000)} min left` : " Time is up") : null),
@@ -505,7 +528,7 @@ export function showTournament(app, codeIn, { draw = false } = {}) {
   async function challenged(pk) {
     const t = T();
     const st = t?.state;
-    if (!st || !local()?.deck) return false;
+    if (!st || !local()?.deck || isPrize()) return false;
     const all = [...(st.swissMatches ?? st.matches ?? []), ...(st.bracket ?? [])];
     const m = all.find((x) => ((x.a === me && x.b === pk) || (x.b === me && x.a === pk)) && !t.results.has(x.id));
     if (!m) return false;
@@ -546,6 +569,86 @@ export function showTournament(app, codeIn, { draw = false } = {}) {
         },
       });
     });
+  }
+
+  // ---------------------------------------------------------------- partite con l'arbitro (tornei a premi)
+
+  const arbWait = new Map(); // id della partita → risolve con la risposta dell'arbitro
+
+  function arbMessage(msg, pk) {
+    if (msg.t === "arb-req") return deskMessage(code, ctl, msg, pk);
+    if (!T()?.arbiters?.list.some((a) => a.pk === pk)) return;
+    if (msg.t === "arb-go" || msg.t === "arb-no") return arbWait.get(msg.id)?.(msg);
+    // L'arbitro ha la mia partita (l'ha chiesta l'avversario): mi collego anch'io.
+    if (msg.t === "arb-call" && page.isConnected && !ctl.busy) {
+      const m = myMatch(T());
+      if (m?.id === msg.id) playPrize(m, pk);
+    }
+  }
+
+  const myMatch = (t) => {
+    const st = t?.state;
+    const all = [...(st?.swissMatches ?? st?.matches ?? []), ...(st?.bracket ?? [])];
+    return all.find((x) => (x.a === me || x.b === me) && x.a && x.b && !t.results.has(x.id) && (x.ready ?? x.round === st.round)) ?? null;
+  };
+
+  /** Chiede la partita m a un arbitro collegato (il primo dell'ordine della partita) e la gioca. */
+  async function playPrize(m, preferred = null) {
+    const t = T();
+    const deck = local()?.deck;
+    if (!t || !deck || ctl.busy) return;
+    const order = await arbiterOrder(t, m.id);
+    let arb = preferred && ctl.online(preferred) ? preferred : order.find((pk) => pk !== me && ctl.online(pk));
+    if (!arb) return toast("No arbiter is online: wait for one to come back", { kind: "error" });
+    ctl.setBusy(true);
+    render(true);
+    const done = () => {
+      ctl.setBusy(false);
+      render(true);
+    };
+    let ans = null;
+    for (let hops = 0; hops < 3; hops++) {
+      const wait = new Promise((resolve) => {
+        arbWait.set(m.id, resolve);
+        setTimeout(() => resolve(null), 30000);
+      });
+      ctl.sendTo(arb, { t: "arb-req", id: m.id });
+      ans = await wait;
+      arbWait.delete(m.id);
+      if (ans?.t === "arb-no" && ans.to && ctl.online(ans.to) && ans.to !== arb) {
+        arb = ans.to;
+        continue;
+      }
+      break;
+    }
+    if (ans?.t !== "arb-go") {
+      toast(ans?.why ? `The arbiter refused: ${ans.why}` : "The arbiter did not answer: try again", { kind: "error" });
+      return done();
+    }
+    const iceServers = await resolveIceServers().catch(() => []);
+    const c = connectViaNostr({ room: ans.code, iceServers, forceRelay: settings.forceRelay });
+    let link;
+    try {
+      ({ link } = await Promise.race([c.ready, new Promise((_, rej) => setTimeout(() => rej(new Error("The connection did not open")), 60000))]));
+    } catch (e) {
+      c.cancel?.();
+      toast(`Match not started: ${e.message}`, { kind: "error" });
+      return done();
+    }
+    await new Promise((resolve) =>
+      playPrizeMatch(app, link, {
+        list: deck.list,
+        salt: deck.salt,
+        name: settings.name,
+        options: t.info.options,
+        onDone: (res) => {
+          if (res) toast(res.won ? `Match won ${res.score.join("–")}` : `Match lost ${res.score.join("–")}`);
+          resolve();
+          showTournament(app, code);
+        },
+      })
+    );
+    ctl.setBusy(false);
   }
 
   /** L'avversario è quello giusto, con la decklist registrata (impronta) e le regole del torneo. */

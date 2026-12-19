@@ -94,13 +94,16 @@ export class DuelSession {
    *   practice: true = giocata di prova (dal report del coaching): niente spettatori né report,
    *   prefix: risposte da rigiocare subito senza animazioni (la prova parte da quel momento del duello),
    *   sideTab: scheda in più accanto a Log e Chat (vedi DuelView),
+   *   arbiter: true = duello eseguito dall'arbitro (cfg.engine: RemoteEngine; niente lockstep, "Back", spettatori;
+   *     tempo e fine del duello li decide l'arbitro),
    *   onRematch(session): solo P2P, chiamata (in modo sincrono) quando entrambi hanno chiesto la rivincita,
    *   onExit()
    * }
    */
   constructor(cfg) {
     this.cfg = cfg;
-    this.engine = new EngineClient();
+    // Tornei a premi (prize/arbiter-duel.js): il motore è nel browser dell'arbitro, qui arrivano i passi già filtrati.
+    this.engine = cfg.engine ?? new EngineClient();
     this.inbox = new Inbox();
     this.seq = 0;
     this.history = []; // tutte le risposte date al core, in ordine (per ricostruire lo stato)
@@ -144,10 +147,11 @@ export class DuelSession {
     const preset = TIMER_PRESETS[cfg.timer ?? "off"];
     this.clock = preset ? new DuelClock(preset) : null;
     if (this.clock) this.tick = setInterval(() => this.renderClock(), 200);
-    if (p2p) this.bindLink(cfg.mux);
+    if (p2p && cfg.arbiter) this.bindArbiter(cfg.mux);
+    else if (p2p) this.bindLink(cfg.mux);
     // Amici spettatori: duelli contro la CPU e online (non il duello di prova né il Combo Trainer), se il
     // giocatore lo permette (Settings → Profile → Friends).
-    const watchable = !this.trainer && !cfg.practice && !cfg.reveal && cfg.controllers.some((c) => c === "ai" || c === "remote") && settings.allowSpectators !== false;
+    const watchable = !this.trainer && !cfg.practice && !cfg.reveal && !cfg.arbiter && cfg.controllers.some((c) => c === "ai" || c === "remote") && settings.allowSpectators !== false;
     if (watchable) this.startBroadcast(p2p ? "Constructed" : "Vs CPU");
     // Statistiche per il report (e passi della giocata di prova).
     if ((this.broadcast && COACHING) || cfg.practice) this.stats = new StatsRecorder(cfg.me, { base: cfg.prefix?.length ?? 0, onChange: cfg.onStats });
@@ -243,6 +247,8 @@ export class DuelSession {
     const now = performance.now();
     this.clock.start(p, now);
     clearTimeout(this.timeout);
+    // Con l'arbitro il tempo scaduto lo dichiara lui: qui l'orologio si mostra soltanto.
+    if (this.cfg.arbiter) return this.renderClock();
     const arm = () => {
       const ms = this.clock.msToTimeout(performance.now());
       this.timeout = setTimeout(() => {
@@ -332,7 +338,26 @@ export class DuelSession {
     });
   }
 
+  /**
+   * Duello eseguito dall'arbitro: chat e Moai passano da lui; la fine (tempo scaduto, resa o uscita
+   * dell'avversario, scollegato troppo a lungo) la dichiara lui, firmata (vedi prize/arbiter-duel.js).
+   */
+  bindArbiter(mux) {
+    this.mux = mux;
+    const opp = () => this.cfg.names[1 - this.cfg.me];
+    const chatOk = rateLimit(8, 10000);
+    mux.on("chat", (m) => chatOk() && this.view.addChat(opp(), String(m.text).slice(0, 300)));
+    const moaiOk = rateLimit(3, 5000);
+    mux.on("moai", () => moaiOk() && this.view.opponentMoai());
+    mux.on("opp-away", (m) => this.view.setStatus(m.back ? "" : `${opp()} disconnected: they have ${Math.round((m.ms ?? 0) / 1000)} s to come back`));
+    this.offClose = mux.onClose((reason) => {
+      if (!this.over) this.finish({ winner: null, text: "Connection to the arbiter lost", sub: reason, rematch: false });
+    });
+  }
+
   send(obj) {
+    // Con l'arbitro, a duello finito non si manda più nulla (il collegamento serve ancora al duello dopo).
+    if (this.cfg.arbiter && this.over) return;
     this.mux?.send(obj);
   }
 
@@ -377,7 +402,9 @@ export class DuelSession {
   async loop(res) {
     for (;;) {
       if (this.over) return;
-      for (const l of res.logs) console.warn("[script]", l.text);
+      for (const l of res.logs ?? []) console.warn("[script]", l.text);
+      // Arbitro: il tempo di tutti e due come lo misura lui.
+      if (this.cfg.arbiter && res.clock && this.clock) for (const q of [0, 1]) this.clock.sync(q, res.clock.left[q], res.clock.bonus?.[q]);
       await this.view.playMessages(res.messages);
       this.stats?.messages(res.messages, this.history.length, res.snapshot);
       this.trainer?.onMessages(res.messages);
@@ -404,6 +431,15 @@ export class DuelSession {
         // reason 0x20 = "Match Victory" (Duel.Win(tp,0x20) negli script delle carte personalizzate)
         this.finish({ winner: win?.player ?? res.snapshot.winner, reason: win?.reason, matchKill: this.matchKill || win?.reason === WIN_MATCH });
         return;
+      }
+      // Arbitro: tocca all'avversario (la sua richiesta non arriva qui), si aspetta il passo successivo.
+      if (this.cfg.arbiter && !res.prompt) {
+        const opp = 1 - this.cfg.me;
+        this.view.setStatus("Waiting for opponent...");
+        this.startClock(opp);
+        res = await this.engine.call("next");
+        this.view.setStatus("");
+        continue;
       }
       const prompt = res.prompt;
       // Di nuovo alla scelta dell'azione: una Pendulum Summon annullata non vale per le summon successive.
@@ -481,12 +517,12 @@ export class DuelSession {
         // Stato da ricostruire tornando indietro: anche quello del trainer (passo e scelta attesi).
         const mark = () => ({ histLen: this.history.length, seq: this.seq, logMark: this.view.logMark(), trainer: this.trainer?.save?.() });
         const kind = pendingKind(prompt, response);
-        if (kind && !this.pending) this.pending = { kind, player: prompt.player, ...mark(), outbox: [] };
+        if (kind && !this.pending && !this.cfg.arbiter) this.pending = { kind, player: prompt.player, ...mark(), outbox: [] };
         this.trainer?.onResponse(prompt, response, mark());
         const clock = this.timed(prompt.player) ? { left: this.clock.left[prompt.player], bonus: this.clock.bonus[prompt.player] } : undefined;
         const out = { t: "resp", seq: this.seq, response, sum: res.checksum, clock };
         if (this.pending) this.pending.outbox.push(out);
-        else if (this.mux) this.send(out);
+        else if (this.mux && !this.cfg.arbiter) this.send(out);
       } else if (who === "pass") {
         response = this.passer.respond(prompt, { turn: res.snapshot.turn });
       } else if (who === "trainer") {
@@ -797,7 +833,7 @@ export class DuelSession {
     const matchLoss = !this.over && this.noSurrender[this.cfg.me];
     const warning = matchLoss
       ? "A card's effect prevents you from surrendering: leaving now loses the whole Match."
-      : this.cfg.ranked ? "You will lose the current Duel (ranked: it counts as a loss)." : "You will lose the current Duel.";
+      : this.cfg.arbiter ? "You will lose the whole Match." : this.cfg.ranked ? "You will lose the current Duel (ranked: it counts as a loss)." : "You will lose the current Duel.";
     if (!this.over && !this.cfg.practice && !(await confirmModal("Leave the Duel?", warning, "Leave", "Stay", { top: true, danger: matchLoss }))) return;
     if (matchLoss && this.cfg.match?.bestOf > 1) recordGame(this.cfg.match, "opp", true);
     if (!this.over) this.cfg.ranked?.resign(); // classificata: chi esce perde
@@ -822,6 +858,7 @@ export class DuelSession {
     clearInterval(this.tick);
     this.view.destroy();
     this.engine.terminate();
-    if (!keepLink) this.mux?.close();
+    // Con l'arbitro il collegamento è di chi ha aperto la partita (serve per i duelli successivi).
+    if (!keepLink && !this.cfg.arbiter) this.mux?.close();
   }
 }

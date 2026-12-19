@@ -405,7 +405,9 @@ async function boot() {
         .then(() => import("./prize/duty.js"))
         .then((m) => m.startDuty())
         .then(() => import("./prize/escrow-run.js"))
-        .then((m) => m.startEscrow());
+        .then((m) => m.startEscrow())
+        .then(() => import("./prize/arbiter-desk.js"))
+        .then((m) => m.startDesk());
     // scheda del giocatore: i dati mancanti si prendono da quella pubblicata, poi la si ripubblica se è diversa
     // (net/public-profile.js: un altro browser con lo stesso profilo non la svuota più)
     import("./net/public-profile.js").then((m) => setTimeout(() => m.syncOwnProfile().catch(() => {}), 4000));
