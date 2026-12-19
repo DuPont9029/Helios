@@ -102,7 +102,7 @@ function legacySeed(spend) {
 
 /**
  * Wallet Monero dell'account `account` (m/44'/128'/account'/0/0), come Cake Wallet. prefix: rete dell'indirizzo
- * (0x12 mainnet, 0x18 stagenet: le stesse chiavi, per le prove dei tornei a premi).
+ * (0x12 mainnet).
  */
 export function moneroWallet(seed, account = 0, prefix = 0x12) {
   const key = HDKey.fromMasterSeed(seed).derive(`m/44'/128'/${account}'/0/0`);

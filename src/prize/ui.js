@@ -1,6 +1,6 @@
 // Interfaccia dei tornei a premi (nascosta finché non si sblocca, vedi unlock.js): sezione delle impostazioni,
 // campi nella creazione del torneo, sorteggio degli arbitri, invito per l'arbitro, riquadro nella pagina del torneo.
-// Per ora tutto su stagenet (la rete di prova di Monero): i Monero veri solo dopo le prove.
+// Monero veri (mainnet): il nodo lo sceglie ognuno nelle impostazioni (deve permettere le richieste dal browser).
 import { h, icon } from "../ui/dom.js";
 import { openModal, toast } from "../ui/modal.js";
 import { settings } from "../data/settings.js";
@@ -9,10 +9,13 @@ import { prizeUnlocked, lockPrize } from "./unlock.js";
 import { startArbiter, stopArbiter, onArbiterInvite, drawArbiters, arbiterScores, INVITE_S, hasUsername } from "./arbiters.js";
 
 export const NEED_NAME = "Prize tournaments need a username (Settings → Profile → Username): it keeps fake accounts out.";
+export const NEED_NODE = "Prize tournaments need a Monero node that allows browser requests (CORS): set it in Settings → Prize tournaments.";
+/** Nodo Monero delle impostazioni (nessun nodo predefinito). */
+export const prizeNode = () => String(settings.xmrPrizeNode ?? "").trim();
 import { saveMyTour } from "../net/tcg-tour.js";
 import { addDuty } from "./duty.js";
 
-export const PRIZE_NET = "stagenet";
+export const PRIZE_NET = "mainnet";
 export const SPLITS = {
   all: { label: "Winner takes all", split: [100] },
   "70-30": { label: "70% / 30%", split: [70, 30] },
@@ -50,15 +53,20 @@ export function prizeSettingsBox(redraw) {
   return h(
     "section.card-box.prize-box",
     h("h3", icon("toll"), " Prize tournaments"),
-    h("p.muted.small", `Tournaments with a Monero prize pot (${PRIZE_NET} for now: test coins without value). You choose it when you create a tournament.`),
+    h("p.muted.small", `Tournaments with a Monero prize pot (real XMR). You choose it when you create a tournament.`),
     hasUsername() ? null : h("p.prize-warn", icon("badge"), ` ${NEED_NAME}`),
+    prizeNode() ? null : h("p.prize-warn", icon("dns"), ` ${NEED_NODE}`),
     h(
       "label.check",
       h("input", {
         type: "checkbox",
         disabled: !hasUsername(),
-        checked: settings.arbiterAvailable === true && hasUsername(),
+        checked: settings.arbiterAvailable === true && hasUsername() && !!prizeNode(),
         onchange: (e) => {
+          if (e.target.checked && !prizeNode()) {
+            e.target.checked = false;
+            return toast(NEED_NODE, { kind: "error" });
+          }
           settings.arbiterAvailable = e.target.checked;
           startArbiter();
         },
@@ -69,12 +77,12 @@ export function prizeSettingsBox(redraw) {
     h("div.prize-row", h("span", "Your arbiter score"), score),
     h(
       "label.field",
-      h("span", `Monero node (${PRIZE_NET})`),
-      h("input.input", { value: settings.xmrPrizeNode ?? "", placeholder: import.meta.env.DEV ? "Empty = the dev server proxy" : "A node that allows browser requests (CORS)", "data-no-unlock": "", oninput: (e) => (settings.xmrPrizeNode = e.target.value.trim()) })
+      h("span", "Monero node"),
+      h("input.input", { value: settings.xmrPrizeNode ?? "", placeholder: "A node that allows browser requests (CORS), e.g. your own", "data-no-unlock": "", oninput: (e) => (settings.xmrPrizeNode = e.target.value.trim()) })
     ),
     h(
       "label.field",
-      h("span", `Address for prizes, refunds and arbiter fees (${PRIZE_NET})`),
+      h("span", "Monero address for prizes, refunds and arbiter fees"),
       h("input.input", { value: settings.xmrPrizePayout ?? "", placeholder: "Empty = the address from your profile words", "data-no-unlock": "", oninput: (e) => (settings.xmrPrizePayout = e.target.value.trim()) })
     ),
     h(
@@ -152,7 +160,7 @@ export function prizeCreateFields() {
     "div.prize-fields",
     { hidden: true },
     h("div.form-grid", h("label.field", h("span", "Entry fee (XMR)"), entry), h("label.field", h("span", "Prize split"), split), h("label.field", h("span", "Arbiter fee (% of the pot)"), fee), h("label.field", h("span", "Minimum arbiter score (0-100)"), minScore)),
-    h("p.muted.small", `On ${PRIZE_NET}. Each entry stays in its own multisig wallet (the player and the arbiters) until the end; 3 to 5 arbiters (2 signatures with 3 arbiters, 3 with more). If too many arbiters leave, the tournament ends and the entries are refunded.`)
+    h("p.muted.small", `Real XMR. Each entry stays in its own multisig wallet (the player and the arbiters) until the end; 3 to 5 arbiters (2 signatures with 3 arbiters, 3 with more). If too many arbiters leave, the tournament ends and the entries are refunded.`)
   );
   on.onchange = () => (box.hidden = !on.checked);
   return {
@@ -160,6 +168,7 @@ export function prizeCreateFields() {
     read() {
       if (!on.checked) return null;
       if (!hasUsername()) throw new Error(NEED_NAME);
+      if (!prizeNode()) throw new Error(NEED_NODE);
       const e = cleanXmr(entry.value);
       if (!e) throw new Error("The entry fee is not a valid amount of XMR");
       return { net: PRIZE_NET, entry: e, split: SPLITS[split.value].split, feePct: Math.max(0, Math.min(MAX_FEE, +fee.value || 0)), minScore: Math.max(0, Math.min(100, Math.round(+minScore.value) || 0)) };
@@ -220,7 +229,7 @@ export function prizePanel(t, ctx) {
   const hostNoName = ctx.verified?.(t.host) === null;
   return h(
     "div.prize-panel",
-    h("div.prize-head", icon("toll"), h("b", `Prize pot ${xmr(pot)}`), h("span.muted.small", `${prize.entry} XMR × ${players} players · ${PRIZE_NET}`)),
+    h("div.prize-head", icon("toll"), h("b", `Prize pot ${xmr(pot)}`), h("span.muted.small", `${prize.entry} XMR × ${players} players · Monero`)),
     h("div.prize-split", prize.split.map((p, i) => h("span", `${i + 1}${["st", "nd", "rd"][i] ?? "th"}: ${p}% (${xmr(((pot - fee) * p) / 100)})`)), h("span.muted", `Arbiters: ${prize.feePct}% (${xmr(fee)})`)),
     arbs
       ? h(

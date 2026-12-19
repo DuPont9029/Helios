@@ -190,7 +190,7 @@ export class EscrowEngine {
     if (Date.now() - (this.synced.get(id) ?? 0) > SYNC_MS) {
       await w.sync();
       this.synced.set(id, Date.now());
-      // Dopo una sincronizzazione basta salvare ogni tanto (il portafoglio di stagenet pesa decine di MB): al
+      // Dopo una sincronizzazione basta salvare ogni tanto (un portafoglio può pesare decine di MB): al
       // peggio si rilegge qualche blocco. Le chiavi e le firme si salvano subito (save()).
       if (Date.now() - (this.savedAt.get(id) ?? 0) > SAVE_SYNC_MS) {
         await this.backend.save(id, w);

@@ -58,9 +58,6 @@ export default defineConfig(({ mode }) => {
       proxy: {
         "/ws": { target: "ws://localhost:8787", ws: true },
         "/api": { target: "http://localhost:8787" },
-        // Tornei a premi in prova: i nodi pubblici di stagenet non permettono le richieste dal browser (CORS), quindi
-        // in sviluppo le chiamate del nodo Monero (alla radice: il portafoglio non accetta un percorso) passano di qui.
-        "^/(json_rpc|get_[a-z_]+|[a-z_]+\\.bin|sendrawtransaction|getheight|getinfo)$": { target: "http://node.monerodevs.org:38089", changeOrigin: true },
       },
     },
   };

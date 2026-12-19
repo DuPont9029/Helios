@@ -34,23 +34,19 @@ const pool = () => sharedPool() ?? (ownPool ??= new SimplePool({ enablePing: tru
 
 // ---------------------------------------------------------------- nodo
 
-/** Nodo di stagenet: quello delle impostazioni; in sviluppo il proxy di Vite (i nodi di stagenet non hanno CORS). */
-export function xmrNode() {
-  const own = String(settings.xmrPrizeNode ?? "").trim();
-  if (own) return own;
-  return import.meta.env.DEV ? location.origin : "";
-}
+/** Nodo Monero: solo quello delle impostazioni (deve permettere le richieste dal browser, CORS). */
+export const xmrNode = () => String(settings.xmrPrizeNode ?? "").trim();
 
-/** Indirizzo di stagenet per premi e rimborsi: quello delle impostazioni o quello delle parole del profilo. */
+/** Indirizzo per premi e rimborsi: quello delle impostazioni o quello delle parole del profilo. */
 export function defaultPayout() {
   const own = String(settings.xmrPrizePayout ?? "").trim();
   if (own) return own;
   const seed = identity().seed;
-  return seed ? moneroWallet(bip39Seed(seed), 0, 0x18).address : "";
+  return seed ? moneroWallet(bip39Seed(seed), 0).address : "";
 }
 
-/** Indirizzo di stagenet plausibile (normale o sottoindirizzo, base58). */
-export const isStagenetAddress = (a) => /^[57][1-9A-HJ-NP-Za-km-z]{94}$/.test(String(a ?? ""));
+/** Indirizzo Monero plausibile (normale o sottoindirizzo, base58). */
+export const isMoneroAddress = (a) => /^[48][1-9A-HJ-NP-Za-km-z]{94}$/.test(String(a ?? ""));
 
 // ---------------------------------------------------------------- portafogli
 

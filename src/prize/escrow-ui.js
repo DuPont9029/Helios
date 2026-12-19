@@ -3,18 +3,17 @@
 import { h, icon } from "../ui/dom.js";
 import { openModal, toast, confirmModal } from "../ui/modal.js";
 import { copyText } from "../net/clipboard.js";
-import { escrowOf, defaultPayout, isStagenetAddress, startEscrow, xmrNode } from "./escrow-run.js";
+import { escrowOf, defaultPayout, isMoneroAddress, startEscrow, xmrNode } from "./escrow-run.js";
 import { fromAtomic } from "./escrow.js";
-import { PRIZE_NET } from "./ui.js";
 
 /** Indirizzo per premi e rimborsi, scelto all'iscrizione (proposto: quello delle impostazioni o del profilo). */
 export function askPayout(entry) {
-  const input = h("input.input", { value: defaultPayout(), placeholder: `Your ${PRIZE_NET} address`, "data-no-unlock": "", spellcheck: false });
+  const input = h("input.input", { value: defaultPayout(), placeholder: "Your Monero address", "data-no-unlock": "", spellcheck: false });
   const m = openModal({
     title: "Where should prizes and refunds go?",
     body: [
-      h("p", `The entry fee is `, h("b", `${entry} XMR`), `. After you register, the arbiters and you create a multisig wallet for your entry: Helios shows its address, and you send the entry there from any ${PRIZE_NET} wallet.`),
-      h("label.field", h("span", `Your ${PRIZE_NET} address`), input),
+      h("p", `The entry fee is `, h("b", `${entry} XMR`), `. After you register, the arbiters and you create a multisig wallet for your entry: Helios shows its address, and you send the entry there from any Monero wallet.`),
+      h("label.field", h("span", "Your Monero address"), input),
       h("p.muted.small", "Prizes, refunds and any extra you send go to this address. Keep Helios open until your deposit address appears."),
     ],
     actions: [
@@ -25,8 +24,8 @@ export function askPayout(entry) {
   return m.result.then((v) => {
     if (v !== "ok") return null;
     const a = input.value.trim();
-    if (!isStagenetAddress(a)) {
-      toast(`That is not a ${PRIZE_NET} address`, { kind: "error" });
+    if (!isMoneroAddress(a)) {
+      toast("That is not a Monero address", { kind: "error" });
       return null;
     }
     return a;
@@ -47,7 +46,7 @@ export function escrowPanel(t, ctx) {
   if (!e) return h("div.prize-escrow", h("span.muted.small", icon("hourglass_top"), " Loading the deposits…"));
   const { view, status } = e;
   const out = [];
-  if (!xmrNode()) out.push(h("p.prize-warn", icon("warning"), ` No ${PRIZE_NET} node: set one that allows browser requests (CORS) in Settings → Prize tournaments, or the deposits cannot move.`));
+  if (!xmrNode()) out.push(h("p.prize-warn", icon("warning"), " No Monero node: set one that allows browser requests (CORS) in Settings → Prize tournaments, or the deposits cannot move."));
   const regs = view.escrowPlayers.filter((p) => !view.refund(p) || view.players.includes(p));
   const ok = regs.filter((p) => view.depOk(p));
   out.push(h("div.prize-row", h("span", "Confirmed deposits"), h("b", `${ok.length} of ${regs.length}`)));
@@ -66,7 +65,7 @@ export function escrowPanel(t, ctx) {
       out.push(
         h(
           "div.prize-deposit",
-          h("span.muted.small", view.depOk(ctx.me) ? "Your deposit is confirmed." : `Send exactly ${xmr(need)} to your deposit address (${PRIZE_NET}):`),
+          h("span.muted.small", view.depOk(ctx.me) ? "Your deposit is confirmed." : `Send exactly ${xmr(need)} to your deposit address:`),
           h("code.prize-address", address),
           h("button.btn.small", { onclick: () => copyText(address).then(() => toast("Address copied")) }, icon("content_copy"), " Copy"),
           st ? h("span.muted.small", `Received ${xmr(confirmed)}${st.balance > confirmed ? ` (+${xmr(st.balance - confirmed)} waiting for confirmation)` : ""}`) : null

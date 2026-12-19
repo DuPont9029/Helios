@@ -34,7 +34,7 @@ const idb = async (mode, fn) => {
   });
 };
 
-/** key: 32 byte (dalla chiave del profilo); password: del portafoglio; net: "stagenet"; server: URL del nodo. */
+/** key: 32 byte (dalla chiave del profilo); password: del portafoglio; net: "mainnet"; server: URL del nodo. */
 export async function initWallets({ key, password, net, server }) {
   cfg = { key: await crypto.subtle.importKey("raw", key, "AES-GCM", false, ["encrypt", "decrypt"]), password, net, server };
   for (const { raw } of open.values()) await raw.setDaemonConnection(server).catch(() => {});
