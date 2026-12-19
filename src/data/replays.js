@@ -10,9 +10,13 @@ export const REPLAY_PREFIX = "HELIOS-REPLAY:";
 const MAX_RESPONSES = 20000;
 const MAX_JSON = 2_000_000;
 
+// Alcune risposte contengono BigInt (es. "Declare a Type"), che JSON non sa scrivere: viaggiano come { $big: "…" }.
+const toJson = (v) => JSON.stringify(v, (k, x) => (typeof x === "bigint" ? { $big: x.toString() } : x));
+const fromJson = (text) => JSON.parse(text, (k, x) => (x && typeof x === "object" && typeof x.$big === "string" && Object.keys(x).length === 1 && /^-?\d{1,40}$/.test(x.$big) ? BigInt(x.$big) : x));
+
 function load() {
   try {
-    const v = JSON.parse(localStorage.getItem(KEY) || "[]");
+    const v = fromJson(localStorage.getItem(KEY) || "[]");
     return Array.isArray(v) ? v.filter(valid) : [];
   } catch {
     return [];
@@ -25,13 +29,16 @@ const all = () => (cache ??= load());
 const listeners = new Set();
 
 function save(list) {
-  // Storage pieno: si tolgono i replay più vecchi finché ci sta.
+  // Storage pieno: si tolgono i replay più vecchi finché ci sta (solo per quello: un altro errore non toglie nulla).
   for (;;) {
     try {
-      localStorage.setItem(KEY, JSON.stringify(list));
+      localStorage.setItem(KEY, toJson(list));
       break;
-    } catch {
-      if (list.length <= 1) break;
+    } catch (e) {
+      if (e?.name !== "QuotaExceededError" || list.length <= 1) {
+        if (e?.name !== "QuotaExceededError") console.warn("replays not saved", e);
+        break;
+      }
       list = list.slice(0, -1);
     }
   }
@@ -127,7 +134,7 @@ const fromB64 = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "
 /** Codice del replay (senza id e data: chi lo importa ne fa uno suo). */
 export async function replayToCode(r) {
   const { mode, title, names, me, duel, history, winner, result, game, custom } = r;
-  const json = new TextEncoder().encode(JSON.stringify({ v: 1, mode, title, names, me, duel, history, winner, result, game, custom }));
+  const json = new TextEncoder().encode(toJson({ v: 1, mode, title, names, me, duel, history, winner, result, game, custom }));
   return REPLAY_PREFIX + toB64(await pipe(json, new CompressionStream("gzip")));
 }
 
@@ -139,7 +146,7 @@ export async function replayFromCode(text) {
   try {
     const bytes = await pipe(fromB64(s.slice(REPLAY_PREFIX.length)), new DecompressionStream("gzip"));
     if (bytes.length > MAX_JSON) throw new Error("too big");
-    r = JSON.parse(new TextDecoder().decode(bytes));
+    r = fromJson(new TextDecoder().decode(bytes));
   } catch {
     throw new Error("The replay code is damaged: copy it again, all of it");
   }

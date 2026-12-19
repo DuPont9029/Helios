@@ -36,6 +36,7 @@ Nessun bug aperto.
 - [ ] **Carte in mano tra un Test Duel e l'altro**: il numero di carte in mano si azzera tra un Test Duel e il successivo.
 - [ ] **Bottone del log coperto dalla carta**: ![alt text](image-4.png) alzare il bottone che apre il log, perché viene coperto dalla schermata della carta come in figura.
 - [ ] **Livello modificato non visibile**: sul campo non si vede il livello di un mostro se è stato modificato da un effetto.
+- [ ] **Replay persi dopo una dichiarazione di Tipo**: un duello in cui si dichiarava un Tipo ("Declare a Type") non finiva tra i replay, e il salvataggio fallito toglieva dalla lista anche i replay più vecchi (scambiato per memoria piena). Fatto: i replay salvano anche le risposte con numeri grandi (anche nei codici HELIOS-REPLAY), e solo la memoria piena toglie i replay più vecchi.
 
 ### Combo Trainer
 - [ ] **Editor che torna in cima**: l'editor delle combo torna in cima alla combo ogni volta che si cancella un substep.
