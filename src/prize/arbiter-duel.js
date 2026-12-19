@@ -41,8 +41,10 @@ const HELLO_MS = 120000;
 const SETUP_MS = 30 * 60 * 1000;
 
 // I passi del motore contengono BigInt (descrizioni degli effetti, flag): sul collegamento viaggiano come testo.
-export const enc = (v) => JSON.parse(JSON.stringify(v, (k, x) => (typeof x === "bigint" ? { $big: x.toString() } : x)));
-export const dec = (v) => JSON.parse(JSON.stringify(v), (k, x) => (x && typeof x === "object" && typeof x.$big === "string" && Object.keys(x).length === 1 ? BigInt(x.$big) : x));
+// Il collegamento (net/peer.js) può aver già riportato i { $big } a BigInt: dec accetta tutte e due le forme.
+const bigOut = (k, x) => (typeof x === "bigint" ? { $big: x.toString() } : x);
+export const enc = (v) => JSON.parse(JSON.stringify(v, bigOut));
+export const dec = (v) => JSON.parse(JSON.stringify(v, bigOut), (k, x) => (x && typeof x === "object" && typeof x.$big === "string" && Object.keys(x).length === 1 ? BigInt(x.$big) : x));
 
 const hex = (bytes) => [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
 const randomHex = () => hex(crypto.getRandomValues(new Uint8Array(32)));
