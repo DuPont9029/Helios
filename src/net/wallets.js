@@ -100,12 +100,15 @@ function legacySeed(spend) {
   return words.join(" ");
 }
 
-/** Wallet Monero dell'account `account` (m/44'/128'/account'/0/0), come Cake Wallet. */
-export function moneroWallet(seed, account = 0) {
+/**
+ * Wallet Monero dell'account `account` (m/44'/128'/account'/0/0), come Cake Wallet. prefix: rete dell'indirizzo
+ * (0x12 mainnet).
+ */
+export function moneroWallet(seed, account = 0, prefix = 0x12) {
   const key = HDKey.fromMasterSeed(seed).derive(`m/44'/128'/${account}'/0/0`);
   const spend = scReduce32(key.privateKey);
   const view = scReduce32(keccak_256(spend));
-  const body = new Uint8Array([0x12, ...pubOf(spend), ...pubOf(view)]);
+  const body = new Uint8Array([prefix, ...pubOf(spend), ...pubOf(view)]);
   const address = moneroBase58(new Uint8Array([...body, ...keccak_256(body).slice(0, 4)]));
   return {
     path: `m/44'/128'/${account}'/0/0`,

@@ -40,3 +40,21 @@
 .tour-page h1 { min-width: 0; }
 .tour-page h1 .page-sub { display: block; margin-top: 2px; font: 600 12px var(--mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
 .tour-kick { margin-left: auto; }
+
+/* Tornei a premi (prize/ui.js) */
+.prize-panel { display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid var(--star); background: rgba(255, 197, 46, 0.05); }
+.prize-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.prize-head b { font-size: 18px; color: var(--star); }
+.prize-split, .prize-arbiters { display: flex; gap: 14px; flex-wrap: wrap; align-items: center; font-size: 13px; }
+.prize-arbiter { display: inline-flex; align-items: center; gap: 6px; }
+.prize-warn { display: flex; align-items: center; gap: 6px; color: var(--star); font-size: 13px; }
+.prize-create { display: flex; flex-direction: column; gap: 8px; padding: 10px 0; }
+.prize-fields { display: flex; flex-direction: column; gap: 6px; }
+.prize-fields[hidden] { display: none; }
+.prize-row { display: flex; justify-content: space-between; gap: 10px; }
+.prize-box h3 { display: flex; align-items: center; gap: 6px; }
+.prize-draw-log { display: flex; flex-direction: column; gap: 4px; }
+.prize-draw-row { display: flex; gap: 10px; align-items: center; font-size: 13px; }
+.prize-draw-row.ok span:last-child { color: #3ddc84; }
+.prize-draw-row.no span:last-child { color: var(--danger); }
+.tour-player .tour-warn { white-space: nowrap; font-size: 12px; }

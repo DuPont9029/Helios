@@ -42,6 +42,8 @@ export default defineConfig(({ mode }) => {
     // Il file singolo mette la sua CSP (con l'impronta dello script incorporato).
     plugins: standalone ? [] : [cspPlugin],
     publicDir: standalone ? false : "public",
+    // monero-ts (tornei a premi) è scritto anche per Node: assert gli serve davvero, il resto (fs, http…) no.
+    resolve: { alias: { assert: new URL("./src/prize/assert-shim.js", import.meta.url).pathname } },
     // Da file:// Chrome non avvia i worker "module" creati da un blob: nel file singolo il worker è classico (iife).
     worker: standalone ? { format: "iife", rollupOptions: single } : { format: "es" },
     build: {

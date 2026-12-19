@@ -16,6 +16,18 @@ import {
   publishListing, fetchListings, openTcgTour, NO_SHOW_MS, tourSeed,
 } from "../net/tcg-tour.js";
 import { publishRecord } from "../net/tournament-store.js";
+import { prizeCreateFields, prizeOf, prizePanel, runArbiterDraw, NEED_NAME } from "../prize/ui.js";
+import { hasUsername } from "../prize/arbiters.js";
+import { prizeUnlocked } from "../prize/unlock.js";
+import { verifiedName, provisionalName } from "../net/names.js";
+import { reviewArbiters } from "../prize/duty.js";
+import { askPayout, escrowPanel, cancelPrizeTour } from "../prize/escrow-ui.js";
+import { escrowOf, onEscrow } from "../prize/escrow-run.js";
+import { deskMessage, deskMatches, arbiterOrder } from "../prize/arbiter-desk.js";
+import { playPrizeMatch } from "../prize/arbiter-play.js";
+import { cardsHash, deckCustomCards } from "../prize/arbiter-duel.js";
+import { connectViaNostr } from "../net/nostr-room.js";
+import { resolveIceServers } from "../net/signaling.js";
 
 const STRUCTURES = {
   swiss: "Swiss rounds + top cut",
@@ -91,6 +103,7 @@ function createTournament(app) {
   const isPublic = h("input", { type: "checkbox", checked: true });
   const hostPlays = h("input", { type: "checkbox", checked: true });
   const rules = optionsForm();
+  const prize = prizeCreateFields();
   const swissOnly = [h("label.field", h("span", "Swiss rounds (0 = official table)"), rounds), h("label.field", h("span", "Top cut"), topCut), h("label.field", h("span", "Round time in minutes (0 = none)"), roundTime)];
   const sync = () => swissOnly.forEach((el) => (el.hidden = structure.value !== "swiss"));
   structure.onchange = sync;
@@ -102,6 +115,7 @@ function createTournament(app) {
       h("div.form-grid", h("label.field", h("span", "Name"), name), h("label.field", h("span", "Structure"), structure), ...swissOnly, h("label.field", h("span", "Max players"), maxPlayers)),
       h("label.check", hostPlays, "I play in it too"),
       h("label.check", isPublic, "List it in the open tournaments (anyone can join; otherwise only who has the code)"),
+      prize.el,
       h("h3", "Duel rules"),
       rules.el,
     ],
@@ -112,6 +126,12 @@ function createTournament(app) {
         primary: true,
         onClick: async (close) => {
           const options = rules.read();
+          let prizeInfo = null;
+          try {
+            prizeInfo = prize.read();
+          } catch (e) {
+            return toast(e.message, { kind: "error" });
+          }
           const code = await newTourCode();
           const info = {
             type: "info",
@@ -125,14 +145,15 @@ function createTournament(app) {
             public: isPublic.checked,
             hostPlays: hostPlays.checked,
             options: { ...options, noLimits: false },
+            ...(prizeInfo ? { prize: prizeInfo } : {}),
           };
           close();
           try {
             await publishRecord(await tourKeys(code), info);
             saveMyTour({ code, name: info.name, host: true, joined: Date.now() });
-            if (info.public) publishListing(code, listingOf(info, 0)).catch(() => {});
+            if (info.public && !prizeInfo) publishListing(code, listingOf(info, 0)).catch(() => {});
             toast(`Tournament created: code ${code}`);
-            showTournament(app, code);
+            showTournament(app, code, { draw: !!prizeInfo });
           } catch (e) {
             alertModal("The tournament could not be created", e?.message ?? String(e));
           }
@@ -146,7 +167,7 @@ const listingOf = (info, players) => ({ name: info.name, structure: info.structu
 
 // ---------------------------------------------------------------- pagina del torneo
 
-export function showTournament(app, codeIn) {
+export function showTournament(app, codeIn, { draw = false } = {}) {
   const code = cleanCode(codeIn);
   const root = clear(app.root);
   const me = identity().pk;
@@ -161,6 +182,7 @@ export function showTournament(app, codeIn) {
     toast: (m) => toast(m, { kind: "error" }),
     challenged: (pk) => challenged(pk),
     play: (link, host, pk) => playOnline(link, host, pk),
+    message: (msg, pk) => arbMessage(msg, pk),
   };
   if (active && active.code === code && !active.closed) active.hooks = hooks;
   else {
@@ -169,31 +191,57 @@ export function showTournament(app, codeIn) {
   }
   const ctl = active;
   app.onLeave = () => {};
+  // Depositi dei tornei a premi: si ridisegna a ogni giro (finché la pagina è aperta).
+  const offEscrow = onEscrow(() => (page.isConnected ? render() : offEscrow()));
 
   const T = () => ctl.tour;
-  const nameOf = (pk) => (pk ? T()?.names.get(pk) ?? `${pk.slice(0, 8)}…` : "Bye");
+  // Tornei a premi: tutti con uno username verificato (contro gli account falsi). verif: pk → nome verificato o null.
+  const verif = new Map();
+  const isPrize = () => !!prizeOf(T()?.info);
+  const checkNames = (pks) => {
+    const todo = pks.filter((pk) => pk && !verif.has(pk));
+    if (!todo.length) return;
+    for (const pk of todo) verif.set(pk, undefined);
+    Promise.all(todo.map(async (pk) => verif.set(pk, (await verifiedName(pk).catch(() => null)) ?? null))).then(() => render(true));
+  };
+  const nameOf = (pk) => {
+    if (!pk) return "Bye";
+    // a premi: lo username verificato; senza, il nome provvisorio (non quello che si è dato da solo)
+    if (isPrize() && verif.get(pk)) return verif.get(pk);
+    if (isPrize() && verif.get(pk) === null) return provisionalName(pk);
+    return T()?.names.get(pk) || `${pk.slice(0, 8)}…`;
+  };
+  const noName = (pk) => isPrize() && verif.get(pk) === null;
   const isHost = () => T()?.host === me;
   const local = () => myTour(code);
 
   let lastSig = "";
   function render(force = false) {
     if (!page.isConnected) return;
-    const t = T();
+    let t = T();
+    // Torneo a premi e opzione non sbloccata qui: come se non ci fosse (niente nome, regole né premio).
+    const hidden = !!prizeOf(t?.info) && !prizeUnlocked();
+    if (hidden) t = null;
     // Si ridisegna solo se qualcosa è cambiato (la presenza arriva ogni pochi secondi: niente clic persi).
-    const sig = JSON.stringify([ctl.records.length, ctl.records.reduce((a, r) => Math.max(a, r.at ?? 0), 0), [...ctl.presence].map(([k, p]) => k + p.busy), ctl.status, ctl.busy, ctl.synced, tab, Math.floor(Date.now() / 30000), !!local()?.deck]);
+    const sig = JSON.stringify([ctl.records.length, ctl.records.reduce((a, r) => Math.max(a, r.at ?? 0), 0), [...ctl.presence].map(([k, p]) => k + p.busy), ctl.status, ctl.busy, ctl.synced, tab, Math.floor(Date.now() / 30000), !!local()?.deck, escrowOf(code)?.at]);
     if (!force && sig === lastSig) return;
     lastSig = sig;
     clear(head).append(
       h("button.btn.ghost.round.page-back", { title: "Back (right-click)", onclick: () => showTournaments(app) }, icon("chevron_left")),
-      h("h1", t?.info?.name ?? "Tournament", h("small.page-sub", t?.info ? summary(t.info) : ctl.synced ? "Tournament not found: check the code" : "Loading…")),
+      h("h1", t?.info?.name ?? "Tournament", h("small.page-sub", t?.info ? summary(t.info) : hidden ? "" : ctl.synced ? "Tournament not found: check the code" : "Loading…")),
       h("span.grow"),
       h("button.btn.small", { title: "Copy the code to invite players", onclick: () => copyText(code).then(() => toast("Code copied")) }, icon("content_copy"), ` ${code}`)
     );
+    if (hidden) return clear(body).append(h("p.muted", "This tournament is not available."));
     if (!t?.info) return clear(body).append(h("p.muted", ctl.status || (ctl.synced ? "No tournament with this code." : "Loading the tournament from the relays…")));
     if (local()) saveMyTour({ ...local(), name: t.info.name });
     const status = ctl.status ? h("div.tour-status", icon("sync"), ctl.status) : null;
-    if (!t.start) return clear(body).append(...[status, ...registration(t)].filter(Boolean));
-    clear(body).append(...[status, ...started(t)].filter(Boolean));
+    if (isPrize()) checkNames([t.host, ...t.regs.keys(), ...t.players, ...(t.arbiters?.list.map((a) => a.pk) ?? [])]);
+    const escrow = isPrize() ? escrowPanel(t, { code, me, isHost: isHost(), cancel: () => cancelPrizeTour(ctl.publish) }) : null;
+    const prize = prizePanel(t, { escrow, counted: t.start ? t.players.length : [...t.regs.keys()].filter((pk) => !noName(pk)).length, isHost: isHost(), me, online: (pk) => ctl.online(pk), draw: drawArbiters, verified: (pk) => verif.get(pk) });
+    if (t.state?.done && prize) reviewArbiters(code, t, ctl.records).catch(() => {});
+    if (!t.start) return clear(body).append(...[status, prize, ...registration(t)].filter(Boolean));
+    clear(body).append(...[status, prize, ...started(t)].filter(Boolean));
   }
 
   const summary = (info) =>
@@ -201,12 +249,27 @@ export function showTournament(app, codeIn) {
       .filter(Boolean)
       .join(" · ");
 
+  // ------------------------------------------------ arbitri (tornei a premi)
+  let drawing = false;
+  async function drawArbiters() {
+    const t = T();
+    if (drawing || !t || t.arbiters || !isHost()) return;
+    drawing = true;
+    const r = await runArbiterDraw({ code, info: t.info, exclude: [...t.regs.keys()] });
+    drawing = false;
+    if (!r) return;
+    await ctl.publish({ type: "arbiters", id: "arbiters", list: r.arbiters, threshold: r.threshold });
+    toast(`${r.arbiters.length} arbiters accepted`);
+  }
+
   // ------------------------------------------------ iscrizioni
   function registration(t) {
     const regs = [...t.regs.values()].sort((a, b) => a.at - b.at);
     const mine = t.regs.get(me);
     const full = regs.length >= t.info.maxPlayers;
-    const canPlay = !isHost() || t.info.hostPlays;
+    const waitArbiters = !!prizeOf(t.info) && !t.arbiters;
+    const amArbiter = !!t.arbiters?.list.some((a) => a.pk === me);
+    const canPlay = (!isHost() || t.info.hostPlays) && !waitArbiters && !amArbiter;
     const out = [h("h2", `Registration · ${regs.length}/${t.info.maxPlayers} players`)];
     out.push(
       h(
@@ -215,19 +278,28 @@ export function showTournament(app, codeIn) {
         mine ? h("button.btn", { onclick: register }, icon("swap_horiz"), " Change Deck") : null,
         mine && local()?.deck ? h("button.btn.ghost", { onclick: () => viewDeck(local().deck) }, icon("visibility"), ` ${local().deck.name}`) : null,
         mine ? h("button.btn.ghost.danger", { onclick: unregister }, icon("logout"), " Unregister") : null,
-        isHost() ? h("button.btn.primary", { disabled: regs.length < MIN_PLAYERS, title: regs.length < MIN_PLAYERS ? `At least ${MIN_PLAYERS} players` : "", onclick: () => start(t, regs) }, icon("play_arrow"), " Start the tournament") : null
+        isHost() && !waitArbiters ? h("button.btn.primary", { disabled: regs.length < MIN_PLAYERS, title: regs.length < MIN_PLAYERS ? `At least ${MIN_PLAYERS} players` : "", onclick: () => start(t, regs) }, icon("play_arrow"), " Start the tournament") : null
       )
     );
     if (mine && !local()?.deck) out.push(h("p.tour-warn", icon("warning"), "You registered from another browser: your Deck is there. Register again here to play from this browser."));
     out.push(h("p.muted.small", "Your decklist (Main, Extra and Side) is locked when you register: only its fingerprint goes on the relays. Between the Duels of a Match you side with the cards of your Side Deck."));
-    out.push(h("div.tour-players", regs.map((r, i) => h(`div.tour-player${r.pk === me ? ".me" : ""}`, h("span.muted", `${i + 1}`), h("b", r.name), ctl.online(r.pk) ? h("span.tour-dot.on", { title: "Online" }) : h("span.tour-dot", { title: "Offline" }), r.pk === t.host ? h("span.muted.small", "organizer") : null, isHost() && r.pk !== me ? h("button.btn.small.ghost.tour-kick", { title: "Remove this player from the tournament", onclick: () => kick(r) }, icon("person_remove")) : null))));
+    out.push(h("div.tour-players", regs.map((r, i) => h(`div.tour-player${r.pk === me ? ".me" : ""}`, h("span.muted", `${i + 1}`), h("b", nameOf(r.pk)), noName(r.pk) ? h("span.tour-warn.small", { title: "Without a username this player cannot play a prize tournament: the organizer leaves them out at the start" }, icon("badge"), " no username") : null, ctl.online(r.pk) ? h("span.tour-dot.on", { title: "Online" }) : h("span.tour-dot", { title: "Offline" }), r.pk === t.host ? h("span.muted.small", "organizer") : null, isHost() && r.pk !== me ? h("button.btn.small.ghost.tour-kick", { title: "Remove this player from the tournament", onclick: () => kick(r) }, icon("person_remove")) : null))));
     if (!regs.length) out.push(h("p.muted", "Nobody registered yet."));
     return out;
   }
 
   async function register() {
+    if (isPrize() && !prizeUnlocked()) return;
+    if (isPrize() && !hasUsername()) return alertModal("Username needed", NEED_NAME);
+    if (isPrize() && verif.get(T().host) === null) return alertModal("Not a valid prize tournament", "The organizer has no verified username.");
     const decks = loadDecks();
     if (!decks.length) return alertModal("No Decks", "Build a Deck first.");
+    // A premi: l'indirizzo per premi e rimborsi (la quota si manda dopo, al portafoglio multifirma).
+    let payout = null;
+    if (isPrize()) {
+      payout = await askPayout(prizeOf(T().info).entry);
+      if (!payout) return;
+    }
     const picked = await openDeckBoxChooser({ decks, max: 1, title: "Choose your Deck", subtitle: "Main, Extra and Side are locked for the whole tournament", label: "Your Deck" });
     if (!picked?.length) return;
     const d = decks[picked[0]];
@@ -237,8 +309,10 @@ export function showTournament(app, codeIn) {
     const list = deckList({ main: d.main, extra: d.extra ?? [], side: d.side ?? [] });
     const salt = newSalt();
     const hash = await deckHash(list, salt);
+    // A premi, con le carte personalizzate permesse: anche l'impronta del loro contenuto (script compresi).
+    const cards = isPrize() && opts.allowUnofficial ? await cardsHash(deckCustomCards(list)) : null;
     saveMyTour({ ...(local() ?? { code, joined: Date.now() }), name: T().info.name, host: isHost(), deck: { name: d.name, list, salt } });
-    await ctl.publish({ type: "reg", id: "me", name: settings.name, hash });
+    await ctl.publish({ type: "reg", id: "me", name: settings.name, hash, ...(cards ? { cards } : {}), ...(payout ? { payout } : {}) });
     toast(`Registered with ${d.name}`);
     if (isHost() && T().info.public) publishListing(code, listingOf(T().info, T().regs.size)).catch(() => {});
   }
@@ -254,10 +328,29 @@ export function showTournament(app, codeIn) {
   }
 
   async function start(t, regs) {
+    // Tornei a premi: solo chi ha uno username verificato (controllato adesso, non dalla cache).
+    let left = [];
+    if (isPrize()) {
+      const ok = await Promise.all(regs.map(async (r) => !!(await verifiedName(r.pk, { fresh: true }).catch(() => null))));
+      left = regs.filter((_, i) => !ok[i]);
+      regs = regs.filter((_, i) => ok[i]);
+      if (regs.length < MIN_PLAYERS) return alertModal("Not enough players", `Only ${regs.length} registered players have a username: at least ${MIN_PLAYERS} are needed.`);
+      // Solo chi ha la quota confermata (dagli arbitri); gli altri riavranno quello che hanno mandato.
+      const view = escrowOf(code)?.view;
+      if (!view) return alertModal("Deposits not loaded yet", "Wait a few seconds for the deposits to load, then try again.");
+      const paid = regs.filter((r) => view.depOk(r.pk));
+      left.push(...regs.filter((r) => !view.depOk(r.pk)).map((r) => ({ ...r, unpaid: true })));
+      regs = paid;
+      if (regs.length < MIN_PLAYERS) return alertModal("Not enough deposits", `Only ${regs.length} players have a confirmed deposit: at least ${MIN_PLAYERS} are needed.`);
+    }
     const players = regs.slice(0, t.info.maxPlayers);
     const rounds = t.info.structure === "swiss" ? t.info.rounds || swissRounds(players.length) : 0;
-    const what = t.info.structure === "swiss" ? `${rounds} Swiss rounds${t.info.topCut ? `, then a top ${t.info.topCut}` : ""}` : STRUCTURES[t.info.structure];
-    if (!(await confirmModal("Start the tournament?", `${players.length} players, ${what}. Registrations close: nobody can join or change Deck.`, "Start", "Cancel"))) return;
+    const cut = Math.min(t.info.topCut, players.length);
+    const what = t.info.structure === "swiss" ? `${rounds} Swiss rounds${cut ? `, then a top ${cut}` : ""}` : STRUCTURES[t.info.structure];
+    const noUser = left.filter((r) => !r.unpaid);
+    const unpaid = left.filter((r) => r.unpaid);
+    const without = (noUser.length ? ` Left out without a username: ${noUser.map((r) => nameOf(r.pk)).join(", ")}.` : "") + (unpaid.length ? ` Left out without a confirmed deposit (refunded): ${unpaid.map((r) => nameOf(r.pk)).join(", ")}.` : "");
+    if (!(await confirmModal("Start the tournament?", `${players.length} players, ${what}. Registrations close: nobody can join or change Deck.${without}`, "Start", "Cancel"))) return;
     const names = Object.fromEntries(players.map((r) => [r.pk, r.name]));
     await ctl.publish({ type: "start", id: "start", players: players.map((r) => r.pk), names, seed: tourSeed(code, players.map((r) => r.pk)) });
     if (t.info.public) publishListing(code, listingOf(t.info, players.length), false).catch(() => {});
@@ -291,6 +384,10 @@ export function showTournament(app, codeIn) {
   /** La mia partita da giocare (o l'ultima stato): avversario, online, Play, assenza, ritiro. */
   function myMatchPanel(t) {
     const st = t.state;
+    if (t.arbiters?.list.some((a) => a.pk === me)) {
+      const n = deskMatches(code);
+      return h("div.tour-me", h("span.muted", `You are an arbiter of this tournament: keep Helios open, the Duels assigned to you run in this browser.${n ? ` Matches in progress: ${n}.` : ""}`));
+    }
     if (!t.players.includes(me)) return h("div.tour-me", h("span.muted", isHost() ? "You organize this tournament." : "You are watching this tournament."));
     if (t.drops.has(me)) return h("div.tour-me", h("span.muted", "You dropped from the tournament."));
     const all = [...(st.swissMatches ?? st.matches ?? []), ...(st.bracket ?? [])];
@@ -306,6 +403,20 @@ export function showTournament(app, codeIn) {
     const noShow = Date.now() - readyAt > NO_SHOW_MS;
     const timeLeft = t.info.roundTime && m.stage === "swiss" ? readyAt + t.info.roundTime * 60000 - Date.now() : null;
     const online = ctl.online(opp);
+    // Torneo a premi: la partita la esegue un arbitro (nessuno dei due vede le carte nascoste dell'altro).
+    if (t.arbiters) {
+      const arbOnline = t.arbiters.list.some((a) => ctl.online(a.pk));
+      return h(
+        "div.tour-me.active",
+        h("div.tour-me-head", h("span.muted.small", m.label ?? `Round ${m.round} · table ${m.table}`), h("b", `You vs ${nameOf(opp)}`), online ? h("span.tour-dot.on", { title: "Online" }) : h("span.tour-dot", { title: "Offline" }), timeLeft != null ? h("span.tour-time", icon("timer"), timeLeft > 0 ? ` ${Math.ceil(timeLeft / 60000)} min left` : " Time is up") : null),
+        h("p.muted.small", "An arbiter runs this Match and signs the result. If your opponent does not show up, the arbiter gives you the win."),
+        h(
+          "div.tour-actions",
+          h("button.btn.primary", { disabled: !arbOnline || ctl.busy || !local()?.deck, title: !local()?.deck ? "Your Deck is in another browser" : arbOnline ? "" : "No arbiter is online", onclick: () => playPrize(m) }, icon("gavel"), " Play the Match"),
+          dropButton(t)
+        )
+      );
+    }
     return h(
       "div.tour-me.active",
       h("div.tour-me-head", h("span.muted.small", m.label ?? `Round ${m.round} · table ${m.table}`), h("b", `You vs ${nameOf(opp)}`), online ? h("span.tour-dot.on", { title: "Online" }) : h("span.tour-dot", { title: "Offline" }), timeLeft != null ? h("span.tour-time", icon("timer"), timeLeft > 0 ? ` ${Math.ceil(timeLeft / 60000)} min left` : " Time is up") : null),
@@ -420,7 +531,7 @@ export function showTournament(app, codeIn) {
   async function challenged(pk) {
     const t = T();
     const st = t?.state;
-    if (!st || !local()?.deck) return false;
+    if (!st || !local()?.deck || isPrize()) return false;
     const all = [...(st.swissMatches ?? st.matches ?? []), ...(st.bracket ?? [])];
     const m = all.find((x) => ((x.a === me && x.b === pk) || (x.b === me && x.a === pk)) && !t.results.has(x.id));
     if (!m) return false;
@@ -463,6 +574,86 @@ export function showTournament(app, codeIn) {
     });
   }
 
+  // ---------------------------------------------------------------- partite con l'arbitro (tornei a premi)
+
+  const arbWait = new Map(); // id della partita → risolve con la risposta dell'arbitro
+
+  function arbMessage(msg, pk) {
+    if (msg.t === "arb-req") return deskMessage(code, ctl, msg, pk);
+    if (!T()?.arbiters?.list.some((a) => a.pk === pk)) return;
+    if (msg.t === "arb-go" || msg.t === "arb-no") return arbWait.get(msg.id)?.(msg);
+    // L'arbitro ha la mia partita (l'ha chiesta l'avversario): mi collego anch'io.
+    if (msg.t === "arb-call" && page.isConnected && !ctl.busy) {
+      const m = myMatch(T());
+      if (m?.id === msg.id) playPrize(m, pk);
+    }
+  }
+
+  const myMatch = (t) => {
+    const st = t?.state;
+    const all = [...(st?.swissMatches ?? st?.matches ?? []), ...(st?.bracket ?? [])];
+    return all.find((x) => (x.a === me || x.b === me) && x.a && x.b && !t.results.has(x.id) && (x.ready ?? x.round === st.round)) ?? null;
+  };
+
+  /** Chiede la partita m a un arbitro collegato (il primo dell'ordine della partita) e la gioca. */
+  async function playPrize(m, preferred = null) {
+    const t = T();
+    const deck = local()?.deck;
+    if (!t || !deck || ctl.busy) return;
+    const order = await arbiterOrder(t, m.id);
+    let arb = preferred && ctl.online(preferred) ? preferred : order.find((pk) => pk !== me && ctl.online(pk));
+    if (!arb) return toast("No arbiter is online: wait for one to come back", { kind: "error" });
+    ctl.setBusy(true);
+    render(true);
+    const done = () => {
+      ctl.setBusy(false);
+      render(true);
+    };
+    let ans = null;
+    for (let hops = 0; hops < 3; hops++) {
+      const wait = new Promise((resolve) => {
+        arbWait.set(m.id, resolve);
+        setTimeout(() => resolve(null), 30000);
+      });
+      ctl.sendTo(arb, { t: "arb-req", id: m.id });
+      ans = await wait;
+      arbWait.delete(m.id);
+      if (ans?.t === "arb-no" && ans.to && ctl.online(ans.to) && ans.to !== arb) {
+        arb = ans.to;
+        continue;
+      }
+      break;
+    }
+    if (ans?.t !== "arb-go") {
+      toast(ans?.why ? `The arbiter refused: ${ans.why}` : "The arbiter did not answer: try again", { kind: "error" });
+      return done();
+    }
+    const iceServers = await resolveIceServers().catch(() => []);
+    const c = connectViaNostr({ room: ans.code, iceServers, forceRelay: settings.forceRelay });
+    let link;
+    try {
+      ({ link } = await Promise.race([c.ready, new Promise((_, rej) => setTimeout(() => rej(new Error("The connection did not open")), 60000))]));
+    } catch (e) {
+      c.cancel?.();
+      toast(`Match not started: ${e.message}`, { kind: "error" });
+      return done();
+    }
+    await new Promise((resolve) =>
+      playPrizeMatch(app, link, {
+        list: deck.list,
+        salt: deck.salt,
+        name: settings.name,
+        options: t.info.options,
+        onDone: (res) => {
+          if (res) toast(res.won ? `Match won ${res.score.join("–")}` : `Match lost ${res.score.join("–")}`);
+          resolve();
+          showTournament(app, code);
+        },
+      })
+    );
+    ctl.setBusy(false);
+  }
+
   /** L'avversario è quello giusto, con la decklist registrata (impronta) e le regole del torneo. */
   async function checkOpponent(t, pk, hello, options) {
     const errs = [];
@@ -483,6 +674,16 @@ export function showTournament(app, codeIn) {
   }
 
   render();
+  // Torneo a premi appena creato: si sorteggiano subito gli arbitri (quando il torneo è arrivato dai relay).
+  if (draw) {
+    const until = Date.now() + 30000;
+    const wait = setInterval(() => {
+      if (T()?.info && isHost()) {
+        clearInterval(wait);
+        drawArbiters();
+      } else if (Date.now() > until || !page.isConnected) clearInterval(wait);
+    }, 500);
+  }
   // Il tempo del turno e l'assenza dell'avversario cambiano col passare dei minuti.
   const tick = setInterval(() => (page.isConnected ? render() : clearInterval(tick)), 30000);
 }

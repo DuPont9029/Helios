@@ -321,7 +321,8 @@ function receive(wrap) {
     }
     default:
       // Matchmaking con sconosciuti (matchmaking.js): solo messaggi recenti, il resto lo controlla lui.
-      if (typeof m.t === "string" && m.t.startsWith("mm-") && at > now() - 120) emit(handlers.direct, { ...m, from, name, at, relay: seenOn(wrap.id)[0] ?? null });
+      // Anche gli inviti degli arbitri dei tornei a premi (prize/arbiters.js, "arb-").
+      if (typeof m.t === "string" && (m.t.startsWith("mm-") || m.t.startsWith("arb-")) && at > now() - 120) emit(handlers.direct, { ...m, from, name, at, relay: seenOn(wrap.id)[0] ?? null });
   }
 }
 
