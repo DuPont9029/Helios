@@ -9,9 +9,12 @@
 //    che è deterministico: se non coincide, nessuno dei due firma);
 //  - chi esce (Leave, Surrender, chiusura della scheda) perde: la sua firma della sconfitta è pronta da inizio
 //    partita e parte subito, l'avversario la controfirma e il risultato si pubblica come gli altri;
-//  - se uno sparisce senza firmare, una "abandon" pubblicata dall'altro con lo start firmato da entrambi:
-//    chi è sparito perde, ma chi lo dichiara non guadagna punti (la firma è solo la sua: chi stacca la rete prima di
-//    perdere potrebbe dichiararlo lui). Se entrambi dichiarano l'abbandono dell'altro, perdono tutti e due.
+//  - se il collegamento cade, i due client si ritrovano sui relay e il duello riprende (resume-link.js); chi non torna
+//    in 10 minuti ha abbandonato, e l'altro pubblica un "abandon" con lo start firmato da entrambi.
+// A ogni scelta il giocatore di turno firma "tocca a me" (turnContent): è la prova di chi doveva giocare. Un abandon
+//    con la firma di turno dell'altro vale una vittoria piena; senza, chi è sparito perde ma chi lo dichiara non
+//    guadagna punti (la firma è solo la sua). Se entrambi lo dichiarano perde chi doveva ancora giocare secondo la
+//    firma dell'altro; se non si capisce, tutti e due.
 // Regole del rating: tutti partono da 1500, K = 32. Contro lo stesso avversario le prime 5 partite valgono piene, poi
 // ognuna la metà di quella prima (contro le partite "pilotate" tra due account propri): conta quante ce ne sono tra le
 // ultime 20 di ognuno dei due, quindi il valore risale giocando con altri. La data non c'entra: la scrive chi pubblica.
@@ -56,6 +59,9 @@ export const hashOf = (content) => sha256Hex(canonical(content));
 export function resultContent(start, startHash, winner) {
   return { app: APP, v: VERSION, type: "result", match: start.match, start: startHash, winner };
 }
+
+/** "Tocca a me": la scelta numero seq del duello è di chi firma. */
+const turnContent = (startHash, seq) => ({ app: APP, v: VERSION, type: "turn", start: startHash, seq });
 
 function validStart(s) {
   return s && s.app === APP && s.v === VERSION && s.type === "start" && HEX64.test(s.match) && Array.isArray(s.players) && s.players.length === 2 &&
@@ -108,7 +114,7 @@ function publishEvent(ev, relays = eloRelays()) {
  * `ms` di attesa per pagina e `total` per relay. Le copie diverse con lo stesso id restano tutte: una può essere
  * danneggiata, e quale sia quella buona si sa solo controllando la firma.
  */
-function fetchEvents(relays = eloRelays(), ms = 7000, total = 30000) {
+function fetchEvents(relays = eloRelays(), ms = 7000, total = 30000, filter = { "#t": [TAG] }) {
   const byId = new Map();
   const keep = (evs) => {
     for (const ev of evs) {
@@ -148,7 +154,7 @@ function fetchEvents(relays = eloRelays(), ms = 7000, total = 30000) {
         },
       };
       try {
-        ws.send(JSON.stringify(["REQ", sub, { kinds: [KIND], "#t": [TAG], limit: 5000, ...(until === undefined ? {} : { until }) }]));
+        ws.send(JSON.stringify(["REQ", sub, { kinds: [KIND], ...filter, limit: 5000, ...(until === undefined ? {} : { until }) }]));
       } catch {
         answer.done(null);
       }
@@ -298,18 +304,46 @@ export class RankedGame {
     this.onStatus(n ? `Ranked result saved (${n} relays)` : "Ranked result signed: it will be published when the relays are reachable", n ? "ok" : "error");
   }
 
-  /** L'avversario se n'è andato (o non firma): si pubblica la vittoria per abbandono. */
-  async abandoned() {
+  /** Tocca a me: lo si firma e lo si manda subito, prima di scegliere (è la prova se poi sparisco). */
+  async myTurn(seq) {
+    if (this.done || !this.startHash) return;
+    this.send({ t: "rank-turn", seq, sig: await signHash(await hashOf(turnContent(this.startHash, seq))) });
+  }
+
+  /** L'avversario dice che tocca a lui: si tiene la sua ultima firma. */
+  async receiveTurn(m) {
+    if (this.done || m.seq <= (this.turn?.seq ?? -1)) return;
+    if (!(await verifyHash(m.sig, await hashOf(turnContent(this.startHash, m.seq)), this.opp))) return;
+    if (m.seq > (this.turn?.seq ?? -1)) this.turn = { seq: m.seq, sig: m.sig };
+  }
+
+  /** L'avversario ha già pubblicato il mio abbandono? */
+  async reported() {
+    const evs = await fetchEvents(eloRelays(), 5000, 10000, { authors: [this.opp], "#d": [`${APP}:${this.start.match}`] });
+    for (const ev of evs) if (ev.pubkey === this.opp && (await recordOf(ev))?.kind === "abandon") return true;
+    return false;
+  }
+
+  /**
+   * L'avversario se n'è andato (o non firma): si pubblica la vittoria per abbandono. debt: solo se non è tornato dopo una
+   * caduta del collegamento: { seq: scelta in attesa, mine: tocca a me, offline: ero io senza rete }.
+   */
+  async abandoned(debt = null) {
     if (this.done || !this.startSigs[this.opp]) return;
-    if (this.finishing || this.checking) return void setTimeout(() => this.abandoned(), 500); // una firma è in arrivo
+    if (this.finishing || this.checking) return void setTimeout(() => this.abandoned(debt), 500); // una firma è in arrivo
+    if (debt?.mine) return this.onStatus("Ranked: it was your move when the Duel stopped, so you cannot report your opponent", "error");
     // Dopo un duello perso (o pari) non si dichiara l'abbandono dell'avversario: conta solo per chi ha vinto
     // o per chi resta quando l'altro esce durante il duello.
     if (this.result && this.result.winner !== this.me) return;
     this.done = this.claimed = true;
+    // Ero io senza rete e l'avversario, che mi ha aspettato, l'ha già dichiarato: ha ragione lui.
+    if (debt?.offline && (await this.reported().catch(() => false))) return this.onStatus("Ranked: you did not come back in time, the Duel is recorded as your loss", "error");
+    const turn = debt && this.turn?.seq === debt.seq ? this.turn : null;
+    const proof = debt ? { answered: debt.seq - 1, ...(turn ? { turn } : {}) } : {};
     this.claimedAt = Math.floor(Date.now() / 1000) + 1;
-    const n = await publishRecord({ kind: "abandon", start: this.start, startSigs: this.startSigs, winner: this.me }, this.claimedAt);
+    const n = await publishRecord({ kind: "abandon", start: this.start, startSigs: this.startSigs, winner: this.me, ...proof }, this.claimedAt);
     if (!this.claimed) return; // intanto è arrivata la firma dell'avversario
-    this.onStatus(n ? "Ranked: your opponent left without signing. It is recorded as their loss; you gain no rating points" : "Ranked: the relays are not reachable, so your opponent leaving is not recorded", n ? "ok" : "error");
+    this.onStatus(n && turn ? "Ranked: your opponent did not come back on their turn. The Duel is recorded as your win" : n ? "Ranked: your opponent left without signing. It is recorded as their loss; you gain no rating points" : "Ranked: the relays are not reachable, so your opponent leaving is not recorded", n ? "ok" : "error");
   }
 }
 
@@ -346,7 +380,12 @@ async function recordOf(ev) {
     for (const pk of pks) if (!(await signedBy(r.resultSigs?.[pk], h, pk))) return null;
     return { id: ev.id, by: ev.pubkey, match: r.start.match, start: r.start, kind: "result", winner: want.winner, at: ev.created_at };
   }
-  if (r.kind === "abandon" && r.winner === ev.pubkey) return { id: ev.id, by: ev.pubkey, match: r.start.match, start: r.start, kind: "abandon", winner: r.winner, at: ev.created_at };
+  if (r.kind === "abandon" && r.winner === ev.pubkey) {
+    const loser = pks.find((pk) => pk !== r.winner);
+    const seq = r.turn?.seq;
+    const owed = Number.isInteger(seq) && seq >= 0 && (await signedBy(r.turn.sig, await hashOf(turnContent(startHash, seq)), loser)) ? seq : null;
+    return { id: ev.id, by: ev.pubkey, match: r.start.match, start: r.start, kind: "abandon", winner: r.winner, owed, answered: Number.isInteger(r.answered) ? r.answered : -1, at: ev.created_at };
+  }
   return null;
 }
 
@@ -375,12 +414,23 @@ async function matches(events) {
     rs.sort((a, b) => a.at - b.at || a.id.localeCompare(b.id)); // stessa scelta per tutti, in qualunque ordine arrivino
     const results = rs.filter((r) => r.kind === "result");
     const winners = new Set(rs.map((r) => r.winner));
-    const m = results[0] ?? rs[0];
+    let m = results[0] ?? rs[0];
+    let proven = !results.length && m.owed != null;
+    if (!results.length && winners.size > 1) {
+      // Tutti e due dichiarano l'altro: perde chi doveva giocare (firma sua) e non dice di averlo fatto.
+      const claims = [...winners].map((w) => rs.find((r) => r.winner === w));
+      const good = claims.filter((c, i) => c.owed != null && claims[1 - i].answered < c.owed);
+      if (good.length === 1) {
+        m = good[0];
+        proven = true;
+        winners.clear();
+      }
+    }
     // La data (serve solo per l'ordine) la scrive chi pubblica: conta quella di chi ha vinto, così chi perde non può
     // spostare la sconfitta dove vale meno.
     const at = Math.max(SINCE, (rs.find((r) => r.by === m.winner && r.kind === m.kind && r.winner === m.winner) ?? m).at);
     // entrambi dichiarano l'abbandono dell'altro: perdono tutti e due
-    out.push({ ...m, at, ...(!results.length && winners.size > 1 ? { bothLose: true } : {}) });
+    out.push({ ...m, at, proven, ...(!results.length && winners.size > 1 ? { bothLose: true } : {}) });
   }
   return out.sort((a, b) => a.at - b.at || a.match.localeCompare(b.match) || a.id.localeCompare(b.id));
 }
@@ -436,8 +486,8 @@ export async function leaderboard() {
     const sa = m.winner === null ? 0.5 : m.winner === a.pk ? 1 : 0;
     const ea = 1 / (1 + 10 ** ((b.rating - a.rating) / 400));
     const points = k * (sa - ea);
-    // Abbandono dichiarato con una firma sola: toglie punti a chi è sparito, non ne dà a chi lo dichiara.
-    const alone = m.kind === "abandon";
+    // Abbandono senza la firma di turno di chi è sparito: gli toglie punti, ma non ne dà a chi lo dichiara.
+    const alone = m.kind === "abandon" && !m.proven;
     const delta = alone && sa === 1 ? 0 : points;
     const deltaB = alone && sa === 0 ? 0 : -points;
     a.rating += delta;

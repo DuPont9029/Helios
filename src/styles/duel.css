@@ -661,3 +661,6 @@ body.peek-beside .modal-backdrop:not(.minimized) { padding-left: calc(clamp(240p
    che prima ne copriva il titolo (soprattutto su mobile in orizzontale). */
 html body:has(.duel-float) .modal-backdrop { padding-top: calc(var(--float-h, 0px) + 14px); }
 body:has(.duel-float) .modal-backdrop > .modal { max-height: calc(var(--vh) * 100 - var(--float-h, 0px) - 34px); }
+
+/* Classificata con il collegamento caduto: si aspetta l'avversario (DuelSession.renderLinkDown). */
+.link-down { position: absolute; top: 64px; left: 50%; transform: translateX(-50%); z-index: 60; max-width: min(560px, 90vw); padding: 10px 18px; border: 1px solid var(--gold); border-radius: 10px; background: #0b0e16ee; color: #fff; font-size: 14px; text-align: center; pointer-events: none; }
