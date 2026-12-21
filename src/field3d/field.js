@@ -17,6 +17,10 @@ export const EVENT_LABELS = {
   24: { name: 'Tocca creatura', state: null },
 };
 
+// Limiti per lato, larghi: i campi più ricchi hanno circa 500 sistemi e 200 mila particelle in tutto.
+const MAX_SIDE_SYSTEMS = 1500;
+const MAX_SIDE_PARTICLES = 500_000;
+
 const HIDE_NAMES = /^(GetLightDummy|Lightdummy|LightDummy)/;
 
 class Side {
@@ -94,10 +98,12 @@ class Side {
       if (!a.enabled) p.paused = true;
       this.animators.push(p);
     }
-    // particelle
-    for (const P of this.meta.particles) {
+    // particelle (con un tetto a sistemi e particelle: i file arrivano da fuori)
+    let room = MAX_SIDE_PARTICLES;
+    for (const P of this.meta.particles.slice(0, MAX_SIDE_SYSTEMS)) {
       const node = this.nodes[P.n];
       if (!node) continue;
+      if (room <= 0) break;
       let src = null, geom = null;
       if (P.r.mat !== null && P.r.mat !== undefined) src = await parser.getDependency('material', P.r.mat);
       if (P.r.mode === 4) {
@@ -108,6 +114,7 @@ class Side {
       }
       const ps = new ParticleSystem(P, node, particleMaterial(src, P), geom, this.field.fxRoot);
       this.particles.push(ps);
+      room -= ps.cap;
     }
     this.byNode = new Map();
     for (const ps of this.particles) {
@@ -183,7 +190,7 @@ class Side {
       if (e.animLabel !== label || e.root) continue;
       if (e.anim !== null && e.anim !== undefined) {
         const a = this.animators.find((x) => x.node === e.anim);
-        if (a) { a.reset(); a.play(0, a.layers[0].L.default); }
+        if (a?.layers.length) { a.reset(); a.play(0, a.layers[0].L.default); }
       }
       if (e.node !== null && e.node !== undefined && e.anim === null) {
         const n = this.nodes[e.node];

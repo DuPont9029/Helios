@@ -12,6 +12,7 @@ import * as nip44 from "nostr-tools/nip44";
 import { identity, fromHex } from "./identity.js";
 import { eloRelays } from "./elo.js";
 import { sharedPool } from "./social.js";
+import { readRelays, publishTo } from "./relay-read.js";
 import { customCards, storeCustomCard, deleteCustomCard, cleanCard, isCustomCode } from "../data/custom-cards.js";
 import { compactArt } from "../ui/card-render.js";
 
@@ -47,9 +48,11 @@ const setPendingDeletes = (v) => {
   }
 };
 
-async function publish(data, code) {
+/** urls: solo su questi relay (sincronizzazione); se no su tutti (modifica appena fatta qui). */
+async function publish(data, code, urls = null) {
   const { sk } = identity();
   const ev = finalizeEvent({ kind: KIND, created_at: now(), tags: [["d", `${TAG}:${code}`], ["t", TAG]], content: nip44.v2.encrypt(JSON.stringify(data), selfKey()) }, fromHex(sk));
+  if (urls) return (await Promise.all(urls.map((url) => publishTo(pool(), url, ev)))).some(Boolean);
   const res = await Promise.allSettled(pool().publish(eloRelays(), ev));
   return res.some((r) => r.status === "fulfilled");
 }
@@ -68,9 +71,9 @@ async function payload(c) {
   return fits(bare) ? { v: 1, card: bare } : null;
 }
 
-async function upload(c) {
+async function upload(c, urls = null) {
   const data = await payload(c);
-  return data ? publish(data, c.code) : false;
+  return data ? publish(data, c.code, urls) : false;
 }
 
 async function uploadDeletion(code, at) {
@@ -107,12 +110,11 @@ window.addEventListener("helios-custom-card", (e) => {
 
 // ---------------------------------------------------------------- relay ↔ browser
 
-/** Le carte nel backup di questo profilo: codice → { card } o { deleted, at } (l'ultima versione di ognuna). */
-async function fetchBackup() {
-  const { pk } = identity();
-  const evs = await pool().querySync(eloRelays(), { kinds: [KIND], authors: [pk], "#t": [TAG], limit: 1000 }, { maxWait: 7000 });
+const when = (x) => (x.card ? x.card.updated : x.at);
+
+/** Le carte in questi eventi: codice → { card } o { deleted, at } (l'ultima versione di ognuna). */
+function readCards(evs) {
   const by = new Map();
-  const when = (x) => (x.card ? x.card.updated : x.at);
   for (const ev of evs) {
     if (!verifyEvent(ev)) continue;
     try {
@@ -131,15 +133,30 @@ async function fetchBackup() {
   return by;
 }
 
+/**
+ * Il backup di questo profilo: { cards: tutto quello che è arrivato, byRelay: url → carte, solo per i relay letti fino in
+ * fondo }. Degli altri non si sa cosa hanno: non ci si scrive sopra.
+ */
+async function fetchBackup() {
+  const { pk } = identity();
+  const { byRelay, events } = await readRelays(pool(), eloRelays(), { kinds: [KIND], authors: [pk], "#t": [TAG] }, { paged: true });
+  return { cards: readCards(events), byRelay: new Map([...byRelay].map(([url, evs]) => [url, readCards(evs)])) };
+}
+
 let running = null;
 /**
  * Allinea le carte del browser con quelle salvate nel profilo: arrivano quelle nuove o più recenti (e spariscono quelle
- * cancellate altrove), partono quelle che il backup non ha o ha più vecchie. Restituisce { restored, removed, uploaded }.
+ * cancellate altrove), partono quelle che un relay non ha o ha più vecchie (solo i relay letti per intero). Restituisce { restored, removed, uploaded }.
  */
 export function syncCustomCards() {
   running ??= (async () => {
-    const backup = await fetchBackup();
+    const { pk } = identity();
+    const { cards: backup, byRelay } = await fetchBackup();
+    if (identity().pk !== pk) return { restored: 0, removed: 0, uploaded: 0 }; // profilo cambiato durante la lettura
     const pend = pendingDeletes();
+    // Cancellata qui, ma modificata dopo su un altro browser: vale la modifica.
+    for (const [code, at] of Object.entries(pend)) if (backup.get(+code)?.card?.updated > at) delete pend[code];
+    setPendingDeletes(pend);
     let restored = 0;
     let removed = 0;
     let uploaded = 0;
@@ -158,9 +175,10 @@ export function syncCustomCards() {
     }
     for (const [code, at] of Object.entries(pend)) await uploadDeletion(+code, at).catch(() => {});
     for (const c of customCards()) {
-      const item = backup.get(c.code);
-      const theirs = item ? (item.card ? item.card.updated : item.at) : -1;
-      if (c.updated > theirs && (await upload(c).catch(() => false))) uploaded++;
+      const latest = backup.get(c.code);
+      if (latest && when(latest) > c.updated) continue; // non dovrebbe restare: è appena arrivata sopra
+      const old = [...byRelay].filter(([, cards]) => !cards.has(c.code) || when(cards.get(c.code)) < c.updated).map(([url]) => url);
+      if (old.length && (await upload(c, old).catch(() => false))) uploaded++;
     }
     if (restored || removed) window.dispatchEvent(new CustomEvent("helios-custom-cards-synced", { detail: { restored, removed } }));
     return { restored, removed, uploaded };

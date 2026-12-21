@@ -14,9 +14,9 @@ import { settings } from "../data/settings.js";
 import { EngineClient } from "../duel/engine-client.js";
 import { StatsRecorder } from "../duel/duel-stats.js";
 import { DUEL, MSG, IDLE, LOC } from "../core/constants.js";
-import { listReplays, saveReplay, deleteReplay, renameReplay, replayToCode, replayFromCode, onReplaysChange, REPLAY_PREFIX } from "../data/replays.js";
+import { listReplays, getReplay, saveReplay, deleteReplay, renameReplay, replayToCode, replayFromCode, onReplaysChange, REPLAY_PREFIX } from "../data/replays.js";
 import { canRecordVideo, startVideo, showVideo, videoErrorText } from "./video-capture.js";
-import { useRemoteCards } from "../data/custom-cards.js";
+import { useRemoteCards, restoreOwnCards } from "../data/custom-cards.js";
 import { isMobile } from "./mobile.js";
 
 const title = (r) => r.title || `${r.names[0]} vs ${r.names[1]}`;
@@ -108,7 +108,8 @@ async function importReplay(app) {
   }
   try {
     const r = saveReplay(await replayFromCode(text));
-    toast(`Replay imported: "${title(r)}"`);
+    if (getReplay(r.id)) toast(`Replay imported: "${title(r)}"`);
+    else toast("The browser storage is full: you can watch this replay, but it was not saved", { kind: "error", ms: 6000 });
     watchReplay(app, r, { onExit: () => showReplays(app) });
   } catch (e) {
     openModal({ title: "Import a replay", body: [h("p", e.message)], actions: [{ label: "Close", value: null, primary: true }] });
@@ -152,7 +153,9 @@ export class ReplayPlayer {
     this.busy = Promise.resolve();
     this.closed = false;
     this.playing = false;
+    this.ready = false; // analisi iniziale (scan) finita: prima i comandi userebbero il motore a metà del lavoro
     this.actions = []; // azioni (per andare avanti e indietro a passi): { seq, p, turn, phase, text }
+    this.turnStarts = []; // risposte già date all'inizio di ogni turno (un turno può non avere azioni)
     this.msgs = []; // msgs[i] = messaggi del core dopo i risposte (per rifare il registro saltando)
   }
 
@@ -163,7 +166,9 @@ export class ReplayPlayer {
   async start(container) {
     const rp = this.rp;
     // Carte personalizzate dei mazzi: nel database prima della vista e del motore.
-    if (rp.custom?.length) await useRemoteCards(rp.custom);
+    if (rp.custom?.length) await useRemoteCards(rp.custom).catch((e) => console.warn("custom cards of the replay", e));
+    // Uscito nel frattempo: anche le carte appena arrivate se ne vanno (destroy le ha già tolte, ma prima che arrivassero).
+    if (this.closed) return void (rp.custom?.length && restoreOwnCards().catch((e) => console.warn("custom cards", e)));
     this.view = new DuelView({
       me: rp.me,
       names: rp.names,
@@ -187,6 +192,7 @@ export class ReplayPlayer {
       this.view.setStatus("Loading card scripts...");
       await this.scan();
       if (this.closed) return;
+      this.ready = true;
       this.view.setStatus("");
       this.view.lp = [rp.duel.lp, rp.duel.lp];
       if (this.video) return this.record();
@@ -196,9 +202,11 @@ export class ReplayPlayer {
         await this.playTo(this.track.length, t);
       });
     } catch (e) {
+      if (this.closed) return;
       console.error(e);
       this.view.setStatus(`Error: ${e.message}`);
       this.video?.stop();
+      this.video = null;
     }
   }
 
@@ -207,7 +215,7 @@ export class ReplayPlayer {
    * dopo ogni risposta (per rifare il registro quando si salta).
    */
   async scan() {
-    const stats = new StatsRecorder(this.rp.me);
+    const stats = new StatsRecorder(this.rp.me, { maxActions: Infinity });
     let res = await this.engine.call("start", this.rp.duel);
     this.msgs = [res.messages];
     stats.messages(res.messages, 0, res.snapshot);
@@ -226,11 +234,13 @@ export class ReplayPlayer {
       if (i % 40 === 0) this.view.setStatus(`Preparing the replay... ${Math.round((i / this.track.length) * 100)}%`);
     }
     this.actions = stats.actions.map(({ seq, p, turn, phase, text }) => ({ seq, p, turn, phase, text }));
+    this.msgs.forEach((list, i) => list.forEach((m) => m.type === MSG.NEW_TURN && this.turnStarts.push(i)));
     this.slider.max = String(this.track.length);
   }
 
   /** Un comando alla volta: quello nuovo interrompe il precedente (alla fine dell'animazione in corso). */
   run(fn) {
+    if (!this.ready) return this.busy;
     const t = ++this.token;
     this.playing = false;
     this.paint();
@@ -245,7 +255,8 @@ export class ReplayPlayer {
   async goTo(n, t) {
     n = Math.max(0, Math.min(n, this.track.length));
     const res = await this.engine.call("replay", { duel: this.rp.duel, responses: this.track.slice(0, n) });
-    if (t !== this.token || this.closed) return;
+    // Anche se nel frattempo è arrivato un altro comando il motore ormai è qui: posizione e campo lo seguono.
+    if (this.closed) return;
     this.pos = n;
     this.res = res;
     this.view.prompter.abort();
@@ -268,7 +279,9 @@ export class ReplayPlayer {
     if (prompt?.type === MSG.SELECT_IDLECMD || prompt?.type === MSG.SELECT_BATTLECMD) this.view.pendulumSummon = false;
     if (prompt?.type === MSG.SELECT_IDLECMD && response?.action === IDLE.SPSUMMON && prompt.special_summons?.[response.index]?.location & LOC.SZONE) this.view.pendulumSummon = true;
     const res = await this.engine.call("respond", { response });
-    if (t !== this.token || this.closed) return false;
+    // Pausa premuta mentre il motore rispondeva: la risposta è già data, quindi la mossa si conta e si mostra
+    // (altrimenti alla ripresa la stessa risposta partiva una seconda volta).
+    if (this.closed) return false;
     this.pos++;
     this.res = res;
     this.paint();
@@ -285,6 +298,7 @@ export class ReplayPlayer {
   }
 
   async playTo(end, t) {
+    if (t !== this.token) return; // interrotto prima di cominciare: `playing` è del comando nuovo
     this.playing = true;
     this.paint();
     while (t === this.token && this.pos < end && (await this.step(t)));
@@ -304,7 +318,10 @@ export class ReplayPlayer {
 
   /** Azione precedente / successiva: lo stato prima dell'azione, poi l'azione con le animazioni. */
   jumpAction(dir) {
-    const a = dir < 0 ? this.actions.findLast((x) => x.seq < this.pos - 1) : this.actions.find((x) => x.seq >= this.pos);
+    // Indietro: quella prima dell'ultima azione vista. Un'azione può avere più risposte (le sue scelte), quindi non
+    // basta tornare indietro di una risposta: si rivedeva sempre la stessa azione.
+    const seen = this.actions.findLast((x) => x.seq < this.pos)?.seq ?? 0;
+    const a = dir < 0 ? this.actions.findLast((x) => x.seq < seen) : this.actions.find((x) => x.seq >= this.pos);
     const from = a ? a.seq : dir < 0 ? 0 : this.track.length;
     const to = this.actions.find((x) => x.seq > from)?.seq ?? this.track.length;
     this.run(async (t) => {
@@ -315,10 +332,9 @@ export class ReplayPlayer {
 
   /** Inizio del turno precedente / successivo. */
   jumpTurn(dir) {
-    const cur = this.actions.findLast((x) => x.seq < Math.max(1, this.pos))?.turn ?? 0;
-    const target = dir < 0 ? this.actions.findLast((x) => x.turn < cur) : this.actions.find((x) => x.turn > cur);
-    const turnStart = target ? this.actions.find((x) => x.turn === target.turn).seq : dir < 0 ? 0 : this.track.length;
-    this.run((t) => this.goTo(turnStart, t));
+    const cur = this.turnStarts.findLast((x) => x <= this.pos) ?? 0;
+    const to = dir < 0 ? this.turnStarts.findLast((x) => x < cur) ?? 0 : this.turnStarts.find((x) => x > this.pos) ?? this.track.length;
+    this.run((t) => this.goTo(to, t));
   }
 
   // ---- barra dei comandi
@@ -372,7 +388,7 @@ export class ReplayPlayer {
         speed,
         left,
         h("button.btn.small", { title: "Copy the replay code", onclick: () => shareReplay(this.rp) }, icon("content_copy"), " Code"),
-        canRecordVideo() ? h("button.btn.small", { title: "Record the whole replay as a video", onclick: () => this.videoFromHere() }, icon("videocam"), " Video") : null,
+        (this.videoBtn = canRecordVideo() ? h("button.btn.small", { title: "Record the whole replay as a video", onclick: () => this.videoFromHere() }, icon("videocam"), " Video") : null),
         fullscreenButton("btn.small.ghost"),
         h("button.btn.small", { onclick: () => this.leave() }, icon("logout"), " Exit")
       )
@@ -387,17 +403,20 @@ export class ReplayPlayer {
       else if (e.key === "ArrowLeft") this.jumpAction(-1);
     };
     document.addEventListener("keydown", this.onKey);
+    // Spenti finché l'analisi iniziale non è finita (vedi ready).
+    this.needReady = [...this.bar.querySelectorAll(".replay-row1 .btn"), this.slider, this.videoBtn].filter(Boolean);
     this.paint();
     return this.bar;
   }
 
   whereText(n) {
-    const a = this.actions.findLast((x) => x.seq < Math.max(1, n));
-    return `${a ? `Turn ${a.turn}` : "Start"} · ${n}/${this.track.length}`;
+    const turn = this.turnStarts.filter((x) => x <= n).length;
+    return `${turn ? `Turn ${turn}` : "Start"} · ${n}/${this.track.length}`;
   }
 
   paint() {
     if (!this.bar) return;
+    for (const el of this.needReady ?? []) el.disabled = !this.ready;
     this.playBtn.replaceChildren(icon(this.playing ? "pause" : "play_arrow"));
     this.slider.value = String(this.pos);
     this.where.textContent = this.whereText(this.pos);
@@ -407,13 +426,18 @@ export class ReplayPlayer {
 
   /** Video dal visore: il browser chiede la scheda, poi si registra tutto il duello. */
   async videoFromHere() {
+    if (!this.ready || this.recording) return;
+    let cap;
     try {
-      this.video = await startVideo(this.view.el);
+      cap = await startVideo(this.view.el);
     } catch (e) {
       const text = videoErrorText(e);
       if (text) openModal({ title: "Video recording", body: [h("p", text)], actions: [{ label: "Close", value: null, primary: true }] });
       return;
     }
+    // Uscito mentre il browser chiedeva cosa condividere: la cattura si chiude subito.
+    if (this.closed || this.recording) return void cap.stop();
+    this.video = cap;
     this.record();
   }
 
@@ -456,6 +480,8 @@ export class ReplayPlayer {
 
   leave() {
     this.destroy();
+    // le versioni delle mie carte usate dal replay non restano per i duelli di dopo
+    if (this.rp.custom?.length) restoreOwnCards().catch((e) => console.warn("custom cards", e));
     this.onExit?.();
   }
 
@@ -464,6 +490,9 @@ export class ReplayPlayer {
     this.closed = true;
     this.token++;
     this.stopRecording?.();
+    // Uscita durante la preparazione: la registrazione non è ancora partita, ma la cattura dello schermo sì.
+    this.video?.stop();
+    this.video = null;
     document.removeEventListener("keydown", this.onKey);
     this.engine?.terminate();
     this.view?.destroy();

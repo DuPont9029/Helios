@@ -246,15 +246,26 @@ export function createTrng({ onUpdate = () => {}, onNoise = null, onWave = null 
     else requestAnimationFrame(camLoop);
   }
 
+  // Ogni stop() rende vecchi gli avvii in corso: il permesso può arrivare dopo la chiusura della finestra, e allora
+  // fotocamera e microfono si spengono subito.
+  let epoch = 0;
+  const release = (stream) => stream.getTracks().forEach((t) => t.stop());
+
   async function startCamera() {
+    const mine = epoch;
     try {
-      camStream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 30 } }, audio: false });
+      const stream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 30 } }, audio: false });
+      if (mine !== epoch) return release(stream);
+      camStream = stream;
       video.srcObject = camStream;
       await video.play();
+      if (mine !== epoch) return; // già spenta da stopCamera
       initCam(video.videoWidth, video.videoHeight);
       set("camera", "on", "on");
       camLoop();
     } catch (e) {
+      if (mine !== epoch) return;
+      if (camStream) release(camStream);
       camStream = null;
       set("camera", "err", e.name === "NotAllowedError" ? "permission denied" : "not available");
     }
@@ -286,10 +297,14 @@ export function createTrng({ onUpdate = () => {}, onNoise = null, onWave = null 
   }
 
   async function startMic() {
+    const mine = epoch;
     try {
-      micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1 }, video: false });
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1 }, video: false });
+      if (mine !== epoch) return release(stream);
+      micStream = stream;
       audioCtx = new (window.AudioContext || window.webkitAudioContext)();
       await audioCtx.resume();
+      if (mine !== epoch) return; // già spento da stopMic
       const src = audioCtx.createMediaStreamSource(micStream);
       const mute = audioCtx.createGain();
       mute.gain.value = 0;
@@ -298,6 +313,7 @@ export function createTrng({ onUpdate = () => {}, onNoise = null, onWave = null 
         const url = URL.createObjectURL(new Blob([WORKLET_SRC], { type: "application/javascript" }));
         await audioCtx.audioWorklet.addModule(url);
         URL.revokeObjectURL(url);
+        if (mine !== epoch) return;
         const tap = new AudioWorkletNode(audioCtx, "tap");
         tap.port.onmessage = (e) => audio(e.data);
         src.connect(tap);
@@ -312,6 +328,7 @@ export function createTrng({ onUpdate = () => {}, onNoise = null, onWave = null 
       }
       set("mic", "on", "on");
     } catch (e) {
+      if (mine !== epoch) return;
       stopMic();
       set("mic", "err", e.name === "NotAllowedError" ? "permission denied" : "not available");
     }
@@ -441,6 +458,7 @@ export function createTrng({ onUpdate = () => {}, onNoise = null, onWave = null 
 
     stop() {
       running = false;
+      epoch++;
       stopCamera();
       stopMic();
       INPUT_EVENTS.forEach((t) => window.removeEventListener(t, onInput));

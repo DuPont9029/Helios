@@ -12,7 +12,7 @@ import { openModal, toast, confirmModal } from "./modal.js";
 import { cardFace } from "./card.js";
 import { db, typeLine } from "../data/db.js";
 import { TYPE, ATTRIBUTES, RACES } from "../core/constants.js";
-import { customCards, saveCustomCard, deleteCustomCard, newCustomCode, cardsToCode, cardsFromCode, getCustomCard, CARD_PREFIX, customSetcode, isCustomSetcode } from "../data/custom-cards.js";
+import { customCards, saveCustomCard, deleteCustomCard, newCustomCode, cardsToCode, cardsFromCode, getCustomCard, ownCustomCard, storedCustomCard, CARD_PREFIX, customSetcode, isCustomSetcode } from "../data/custom-cards.js";
 import { renderMarkdown } from "./markdown.js";
 import { openCardCollector } from "./editor.js";
 import { cardScript } from "./script-editor.js";
@@ -21,6 +21,7 @@ import { renderCardImage, artFromFile } from "./card-render.js";
 import { autoScript, showScriptPage } from "./script-editor.js";
 import { tryCustomCard } from "./combos.js";
 import { openAiCardDialog, reportAiResult } from "./ai-card.js";
+import { cardSaver } from "./card-saver.js";
 
 const MONSTER_FRAMES = [
   ["normal", "Normal", TYPE.NORMAL],
@@ -54,36 +55,34 @@ export function editCustomCard(app, card) {
 export async function showCustomCards(app, { select: selectCode = null, create = false } = {}) {
   const root = clear(app.root);
   let c = null; // carta aperta (copia modificabile)
-  let saveTimer = 0;
+  let saver = null; // il suo salvataggio (ui/card-saver.js)
   let filter = "";
   const status = h("span.muted.small.cc-saved");
 
   // ---- salvataggio automatico
-  const saveSoon = () => {
-    if (!c) return;
-    status.textContent = "Saving…";
-    clearTimeout(saveTimer);
-    const card = c;
-    saveTimer = setTimeout(async () => {
-      try {
-        Object.assign(card, await saveCustomCard(card));
-        status.textContent = "Saved";
-        paintList();
-      } catch (e) {
-        status.textContent = e.message;
-      }
-    }, 500);
-  };
-  const flush = async () => {
-    clearTimeout(saveTimer);
-    if (c) Object.assign(c, await saveCustomCard(c));
+  const saveSoon = () => saver?.touch();
+  /** Salva le modifiche in attesa; false se non si riesce (il motivo è già sullo schermo): non si va avanti. */
+  const flush = async () => !saver || saver.flush();
+  /** La carta aperta non si salva più (cancellata, o sostituita da una versione appena salvata). */
+  const closeCard = () => {
+    saver?.drop();
+    saver = null;
+    c = null;
   };
 
   // ---- elenco (sinistra)
   const list = h("div.cc-list");
   const search = h("input.input.small", { placeholder: "Search your cards…", oninput: (e) => { filter = e.target.value.trim().toLowerCase(); paintList(); } });
   // carte arrivate dal backup del profilo (net/custom-cards-sync.js) mentre l'area di lavoro è aperta
-  const onSynced = () => (list.isConnected ? paintList() : window.removeEventListener("helios-custom-cards-synced", onSynced));
+  const onSynced = () => {
+    if (!list.isConnected) return window.removeEventListener("helios-custom-cards-synced", onSynced);
+    paintList();
+    if (!c || saver.dirty()) return; // modifiche in corso: card-saver.js tiene tutte e due le versioni
+    const now = ownCustomCard(c.code);
+    if (now?.updated === c.updated) return;
+    closeCard();
+    now ? openCard(now.code) : showCustomCards(app); // aggiornata o cancellata su un altro browser
+  };
   window.addEventListener("helios-custom-cards-synced", onSynced);
   const paintList = () => {
     const all = customCards().filter((x) => !filter || `${x.name}\n${x.desc}`.toLowerCase().includes(filter));
@@ -347,7 +346,7 @@ export async function showCustomCards(app, { select: selectCode = null, create =
         h(
           "div.cc-script-box",
           h("div", h("b", "Lua script"), h("span.muted.small", c.scriptAuto !== false ? " · automatic (Summon procedure of the card type)" : ` · ${c.script.split("\n").length} lines`)),
-          h("button.btn.primary", { onclick: async () => { await flush(); showScriptPage(app, c, { onBack: (saved) => showCustomCards(app, { select: saved.code }) }); } }, icon("code"), " Edit script")
+          h("button.btn.primary", { onclick: async () => { if (await flush()) showScriptPage(app, c, { onBack: (saved) => showCustomCards(app, { select: saved.code }) }); } }, icon("code"), " Edit script")
         ),
         // Duel.Win con un codice tutto suo: a fine duello si legge questo testo (vedi DuelView.victoryText)
         field("Victory text", h("input.input", { type: "text", maxLength: 150, value: c.victory ?? "", placeholder: `Victory by the effect of "${c.name}"`, oninput: (e) => { c.victory = e.target.value; saveSoon(); } }),
@@ -359,11 +358,12 @@ export async function showCustomCards(app, { select: selectCode = null, create =
 
   // ---- carta aperta
   const openCard = async (code) => {
-    await flush();
-    const card = getCustomCard(code);
+    if (!(await flush())) return;
+    const card = ownCustomCard(code); // la propria, non la versione ricevuta da un avversario o da un replay
     if (!card) return;
     c = structuredClone(card);
     c.setcodes ??= [];
+    saver = cardSaver(c, { status: (t) => (status.textContent = t), onSaved: paintList });
     archMode = null;
     pop.hidden = true;
     status.textContent = "Saved";
@@ -375,7 +375,7 @@ export async function showCustomCards(app, { select: selectCode = null, create =
     paintProps();
   };
   const newCard = async () => {
-    await flush();
+    if (!(await flush())) return;
     const b = blank();
     b.script = autoScript(b);
     const saved = await saveCustomCard(b);
@@ -385,20 +385,33 @@ export async function showCustomCards(app, { select: selectCode = null, create =
 
   // carta generata dall'IA (ui/ai-card.js): nuova o al posto di quella aperta (codice e artwork restano)
   const aiCard = async () => {
-    await flush();
+    if (!(await flush())) return;
+    const from = c;
     const res = await openAiCardDialog(c, blank);
     if (!res) return;
+    // La carta è cambiata altrove mentre l'IA scriveva: quella generata diventa una carta a parte.
+    if (from && res.card.code === from.code && (await storedCustomCard(from.code))?.updated !== from.updated) res.card.code = newCustomCode();
     const saved = await saveCustomCard(res.card);
     if (!stage.contains(preview)) stage.replaceChildren(preview, hot, pop);
-    c = null; // l'editor riparte dalla carta salvata
+    closeCard(); // l'editor riparte dalla carta salvata
     await openCard(saved.code);
     reportAiResult(res.card);
+  };
+
+  // Il codice può contenere la carta aperta: prima si salva quello che manca, poi si riapre dalla versione importata.
+  const importHere = async () => {
+    if (!(await flush())) return;
+    const codes = await importCards();
+    if (!codes.length) return;
+    if (!stage.contains(preview)) stage.replaceChildren(preview, hot, pop);
+    closeCard();
+    await openCard(codes[0]);
   };
 
   // ---- database: si guardano le carte (dati e testo da copiare nel pannello a sinistra del deck builder) e si
   // duplicano come carte personalizzate
   const browseDb = async () => {
-    await flush();
+    if (!(await flush())) return;
     const v = await openCardCollector({
       title: "Card database",
       subtitle: "Browse any card: its data and text are in the panel on the left (select the text to copy it). Put cards here to duplicate them as custom cards, then Done",
@@ -413,7 +426,7 @@ export async function showCustomCards(app, { select: selectCode = null, create =
     for (const code of codes) last = await duplicateFromDb(code).catch((e) => (toast(e.message, { kind: "error" }), last));
     if (!last) return;
     if (!stage.contains(preview)) stage.replaceChildren(preview, hot, pop);
-    c = null;
+    closeCard();
     await openCard(last.code);
     toast(codes.length === 1 ? `"${last.name}" created: edit it as you like` : `${codes.length} custom cards created`, { kind: "ok" });
   };
@@ -423,16 +436,16 @@ export async function showCustomCards(app, { select: selectCode = null, create =
     "div.page-tools",
     { hidden: true },
     status,
-    h("button.btn", { title: "Duplicate this card", onclick: async () => { await flush(); const copy = await saveCustomCard({ ...c, code: newCustomCode(), name: `${c.name} (copy)` }); openCard(copy.code); } }, icon("content_copy"), " Duplicate"),
-    h("button.btn", { title: "Copy the code of this card (import it in another Helios)", onclick: async () => { await flush(); shareCards([c]); } }, icon("share"), " Share"),
-    h("button.btn", { title: "Download the card as a high-quality image (PNG, 1684×2456)", onclick: async () => { await flush(); downloadCardImage(c); } }, icon("image"), " Image"),
-    h("button.btn.danger", { title: "Delete this card", onclick: async () => { if (await confirmModal("Delete card?", `"${c.name}" will be removed (also from your Decks).`, "Delete", "Cancel")) { clearTimeout(saveTimer); await deleteCustomCard(c.code); c = null; const next = customCards()[0]; next ? openCard(next.code) : showCustomCards(app); } } }, icon("delete")),
-    h("button.btn.primary", { title: "Choose a Deck and the starting hand / board state, then play a Duel with this card", onclick: async () => { await flush(); const card = c; tryCustomCard(app, card, { onExit: () => showCustomCards(app, { select: card.code }) }); } }, icon("sports_esports"), " Save and try")
+    h("button.btn", { title: "Duplicate this card", onclick: async () => { if (!(await flush())) return; const copy = await saveCustomCard({ ...c, code: newCustomCode(), name: `${c.name} (copy)` }); openCard(copy.code); } }, icon("content_copy"), " Duplicate"),
+    h("button.btn", { title: "Copy the code of this card (import it in another Helios)", onclick: async () => { if (await flush()) shareCards([c]); } }, icon("share"), " Share"),
+    h("button.btn", { title: "Download the card as a high-quality image (PNG, 1684×2456)", onclick: async () => { if (await flush()) downloadCardImage(c); } }, icon("image"), " Image"),
+    h("button.btn.danger", { title: "Delete this card", onclick: async () => { if (await confirmModal("Delete card?", `"${c.name}" will be removed (also from your Decks).`, "Delete", "Cancel")) { const { code } = c; closeCard(); await deleteCustomCard(code); const next = customCards()[0]; next ? openCard(next.code) : showCustomCards(app); } } }, icon("delete")),
+    h("button.btn.primary", { title: "Choose a Deck and the starting hand / board state, then play a Duel with this card", onclick: async () => { if (!(await flush())) return; const card = c; tryCustomCard(app, card, { onExit: () => showCustomCards(app, { select: card.code }) }); } }, icon("sports_esports"), " Save and try")
   );
   root.append(
     h(
       "div.page.cc-page",
-      h("div.page-head", h("button.btn.ghost.round.page-back", { title: "Back (right-click)", onclick: async () => { await flush(); app.home(); } }, icon("chevron_left")), title, actions),
+      h("div.page-head", h("button.btn.ghost.round.page-back", { title: "Back (right-click)", onclick: async () => { if ((await flush()) || (await confirmModal("Leave without saving?", "The last changes to this card are not saved and will be lost.", "Leave", "Stay", { danger: true }))) { closeCard(); app.home(); } } }, icon("chevron_left")), title, actions),
       h(
         "div.cc-work",
         h(
@@ -440,9 +453,9 @@ export async function showCustomCards(app, { select: selectCode = null, create =
           h("div.cc-side-tools",
             h("button.btn.small.primary", { onclick: newCard }, icon("add"), " New card"),
             h("button.btn.small", { title: "Describe a card and let an AI write its data, text and Lua script (free key from Google AI Studio)", onclick: aiCard }, icon("auto_awesome"), " AI"),
-            h("button.btn.small", { title: "Import a card code", onclick: () => importCards().then((codes) => codes?.length && openCard(codes[0])) }, icon("download"), " Import"),
+            h("button.btn.small", { title: "Import a card code", onclick: importHere }, icon("download"), " Import"),
             h("button.btn.small", { title: "Browse the card database: read the data and text of any card, duplicate it as a custom card", onclick: browseDb }, icon("search"), " Database"),
-            h("button.btn.small.ghost", { title: "Copy the code of all your custom cards", onclick: async () => { await flush(); customCards().length && shareCards(customCards()); } }, icon("share"))
+            h("button.btn.small.ghost", { title: "Copy the code of all your custom cards", onclick: async () => { if (await flush()) customCards().length && shareCards(customCards()); } }, icon("share"))
           ),
           search,
           list
@@ -454,14 +467,14 @@ export async function showCustomCards(app, { select: selectCode = null, create =
   );
   paintList();
   if (create) await newCard();
-  else if (selectCode && getCustomCard(selectCode)) await openCard(selectCode);
+  else if (selectCode && ownCustomCard(selectCode)) await openCard(selectCode);
   else if (customCards()[0]) await openCard(customCards()[0].code);
   else stage.replaceChildren(h("div.replay-empty", icon("draw"), h("b", "No custom cards yet"), h("span.muted.small", "Make a card with its own artwork, text and Lua script: it works in the Deck builder, in Duels and online (your opponent receives it)."), h("div.row", h("button.btn.primary", { onclick: newCard }, icon("add"), " New card"), h("button.btn", { onclick: aiCard }, icon("auto_awesome"), " Generate with AI"))));
 }
 
 /** Copia personalizzata di una carta del database (dati, testo, script e artwork se si riesce a scaricarlo). */
 async function duplicateFromDb(code) {
-  const own = getCustomCard(code);
+  const own = ownCustomCard(code) ?? getCustomCard(code);
   if (own) return saveCustomCard({ ...structuredClone(own), code: newCustomCode(), name: `${own.name} (copy)`.slice(0, 60) });
   const src = db.cards.get(code);
   if (!src) throw new Error("Card not found");
@@ -537,7 +550,8 @@ async function importCards() {
   try {
     const cards = await cardsFromCode(text);
     // Stesso codice di una carta che c'è già: è la stessa carta (aggiornata), non una nuova.
-    for (const c of cards) await saveCustomCard(c);
+    // Le note private restano le mie: il codice non le contiene.
+    for (const c of cards) await saveCustomCard({ ...c, notes: ownCustomCard(c.code)?.notes || c.notes });
     toast(cards.length === 1 ? `Card imported: "${cards[0].name}"` : `${cards.length} cards imported`);
     return cards.map((c) => c.code);
   } catch (e) {

@@ -3,7 +3,8 @@
 // elemento è un evento NIP-78 (kind 30078) sostituibile sui relay della classifica, cifrato per sé stessi (NIP-44),
 // con d = "helios-store-v1:tipo:id". Importando il profilo su un altro browser tornano; le cancellazioni lasciano un
 // evento "cancellato" al posto dell'elemento. Il contenuto è compresso (gzip); se resta oltre il limite dei relay
-// (64 KB) si spezza in parti, eventi a sé con d = "...:tipo:id:#n", che si riuniscono leggendo il backup.
+// (64 KB) si spezza in parti, eventi a sé con d = "...:tipo:id:#n" (o ":b#n", vedi sendParts), che si riuniscono leggendo
+// il backup.
 //
 // Le modifiche fatte qui arrivano da data/sync-store.js (evento helios-store-change); i Base decks non modificati
 // non vanno nel backup (ogni browser ne ha già una copia).
@@ -13,7 +14,8 @@ import * as nip44 from "nostr-tools/nip44";
 import { identity, fromHex } from "./identity.js";
 import { eloRelays } from "./elo.js";
 import { sharedPool } from "./social.js";
-import { syncTimes, syncDeleted, setSyncTimes, setSyncDeleted, noteReplaced, SYNCED_SETTINGS } from "../data/sync-store.js";
+import { readRelays, publishTo } from "./relay-read.js";
+import { syncTimes, syncDeleted, setSyncTimes, setSyncDeleted, SYNCED_SETTINGS } from "../data/sync-store.js";
 import { loadDecks, writeDecksRaw, isDefaultDeck } from "../deck/deck.js";
 import { loadComboStore, writeComboStoreRaw } from "../duel/trainer.js";
 import { loadFormats, writeFormatsRaw, cleanFormat } from "../draft/format.js";
@@ -48,12 +50,12 @@ const toB64 = (buf) => {
 const fromB64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 const pipe = (data, stream) => new Response(new Blob([data]).stream().pipeThrough(stream)).arrayBuffer();
 
-async function pack(obj) {
+export async function pack(obj) {
   const json = JSON.stringify(obj);
   if (typeof CompressionStream === "undefined") return json;
   return JSON.stringify({ z: toB64(await pipe(json, new CompressionStream("gzip"))) });
 }
-async function unpack(text) {
+export async function unpack(text) {
   const v = JSON.parse(text);
   if (typeof v?.z !== "string") return v;
   return JSON.parse(new TextDecoder().decode(await pipe(fromB64(v.z), new DecompressionStream("gzip"))));
@@ -99,17 +101,24 @@ const lists = () => Object.fromEntries(TYPES.map((t) => [t, ADAPTERS[t].list()])
 const localItem = (type, id) => ADAPTERS[type].list().find((x) => x.id === id) ?? null;
 const uploadable = (type, item) => !ADAPTERS[type].skip?.(item);
 
-/** Mette (o toglie, item = null) un elemento arrivato dal backup, senza registrarlo come modifica fatta qui. */
+/**
+ * Mette (o toglie, item = null) un elemento arrivato dal backup, senza registrarlo come modifica fatta qui.
+ * Restituisce false se non si riesce a salvarlo (spazio pieno): non si segna come arrivato, ci si riprova dopo.
+ */
 function applyRemote(type, id, item, at) {
   const key = `${type}:${id}`;
   const arr = ADAPTERS[type].list();
   const i = arr.findIndex((x) => x.id === id);
-  if (i >= 0) noteReplaced(key, arr[i]);
   if (!item) {
     if (i >= 0) arr.splice(i, 1);
   } else if (i >= 0) arr[i] = item;
   else arr.push(item);
-  ADAPTERS[type].write(arr);
+  try {
+    ADAPTERS[type].write(arr);
+  } catch (e) {
+    console.warn(`profile backup: ${key} not restored`, e);
+    return false;
+  }
   const times = syncTimes();
   const dead = syncDeleted();
   if (item) {
@@ -121,49 +130,78 @@ function applyRemote(type, id, item, at) {
   }
   setSyncTimes(times);
   setSyncDeleted(dead);
+  return true;
 }
 
 // ---------------------------------------------------------------- relay
 
-async function send(d, text) {
+/** Pubblica sui relay indicati: true se almeno uno l'ha accettato. */
+async function send(urls, d, text) {
   const { sk } = identity();
   const ev = finalizeEvent({ kind: KIND, created_at: now(), tags: [["d", d], ["t", TAG]], content: nip44.v2.encrypt(text, selfKey()) }, fromHex(sk));
-  const res = await Promise.allSettled(pool().publish(eloRelays(), ev));
-  return res.some((r) => r.status === "fulfilled");
+  return (await Promise.all(urls.map((url) => publishTo(pool(), url, ev)))).includes(true);
 }
 
-async function publish(type, id, data) {
-  const d = `${TAG}:${type}:${id}`;
-  const text = await pack({ v: 1, type, id, ...data });
-  const size = new TextEncoder().encode(text).length;
-  if (size <= MAX_PLAIN) return send(d, text);
-  // troppo grande per un evento solo: prima le parti, poi l'evento principale che dice quante sono (stesso at:
-  // parti rimaste da una versione precedente non si mescolano)
-  const step = size === text.length ? PART : Math.floor(PART / 4); // senza compressione può esserci testo non ASCII
-  const parts = [];
-  for (let i = 0; i < text.length; i += step) parts.push(text.slice(i, i + step));
-  if (parts.length > MAX_PARTS) return null; // troppo grande
-  const sent = await Promise.all(parts.map((part, i) => send(`${d}:#${i}`, JSON.stringify({ v: 1, type, id, at: data.at, part: i, data: part }))));
+/**
+ * Elemento a parti su un relay. Le parti non prendono il posto di quelle della versione che c'è adesso (due serie di nomi,
+ * usate a turno: l'evento principale dice quale, slot) e l'evento principale parte solo quando il relay le ha tutte: un
+ * invio interrotto lascia leggibile il backup di prima. Le versioni vecchie di Helios leggono tutte e due le serie.
+ */
+async function sendParts(url, d, parts, { type, id, at }) {
+  const { pk } = identity();
+  const { events, all } = await readRelays(pool(), [url], { kinds: [KIND], authors: [pk], "#d": [d] });
+  if (!all) return false; // non si sa quale serie è in uso
+  let used = null;
+  for (const ev of events.sort((x, y) => x.created_at - y.created_at)) {
+    try {
+      const main = JSON.parse(nip44.v2.decrypt(ev.content, selfKey()));
+      used = main.parts > 0 ? (main.slot === 1 ? 1 : 0) : null;
+    } catch {
+      /* non leggibile: niente da conservare */
+    }
+  }
+  const slot = used === 0 ? 1 : 0;
+  const sent = await Promise.all(parts.map((part, i) => send([url], `${d}:${slot ? "b" : ""}#${i}`, JSON.stringify({ v: 1, type, id, at, part: i, data: part }))));
   if (sent.includes(false)) return false;
-  return send(d, JSON.stringify({ v: 1, type, id, at: data.at, parts: parts.length }));
+  return send([url], d, JSON.stringify({ v: 1, type, id, at, parts: parts.length, slot }));
 }
 
-async function uploadItem(type, id) {
+const uploads = new Map(); // d → invio in corso: due versioni dello stesso elemento non si mescolano
+/** Pubblica un elemento sui relay indicati (tutti, per una modifica fatta adesso). null: troppo grande. */
+function publish(type, id, data, urls = eloRelays()) {
+  const d = `${TAG}:${type}:${id}`;
+  const job = (uploads.get(d) ?? Promise.resolve()).catch(() => {}).then(async () => {
+    const text = await pack({ v: 1, type, id, ...data });
+    const size = new TextEncoder().encode(text).length;
+    if (size <= MAX_PLAIN) return send(urls, d, text);
+    // troppo grande per un evento solo: prima le parti, poi l'evento principale che dice quante sono (stesso at:
+    // parti rimaste da una versione precedente non si mescolano)
+    const step = size === text.length ? PART : Math.floor(PART / 4); // senza compressione può esserci testo non ASCII
+    const parts = [];
+    for (let i = 0; i < text.length; i += step) parts.push(text.slice(i, i + step));
+    if (parts.length > MAX_PARTS) return null; // troppo grande
+    return (await Promise.all(urls.map((url) => sendParts(url, d, parts, { type, id, at: data.at })))).includes(true);
+  });
+  uploads.set(d, job);
+  return job.finally(() => uploads.get(d) === job && uploads.delete(d));
+}
+
+async function uploadItem(type, id, urls) {
   const item = localItem(type, id);
   const at = syncTimes()[`${type}:${id}`];
   if (!item || !at || !uploadable(type, item)) return false;
-  let ok = await publish(type, id, { at, item });
+  let ok = await publish(type, id, { at, item }, urls);
   const slim = ADAPTERS[type].slim;
-  if (ok === null && slim) ok = await publish(type, id, { at, item: slim(item) });
+  if (ok === null && slim) ok = await publish(type, id, { at, item: slim(item) }, urls);
   if (ok === null) console.warn(`profile backup: ${type} ${id} is too large`);
   return !!ok;
 }
 
-async function uploadDeletion(type, id) {
+async function uploadDeletion(type, id, urls) {
   const key = `${type}:${id}`;
   const d = syncDeleted()[key];
   if (!d) return false;
-  const ok = await publish(type, id, { at: d.at, deleted: true });
+  const ok = await publish(type, id, { at: d.at, deleted: true }, urls);
   const dead = syncDeleted();
   if (ok && dead[key]?.at === d.at) {
     dead[key].sent = true;
@@ -172,11 +210,16 @@ async function uploadDeletion(type, id) {
   return ok;
 }
 
-/** Il backup di questo profilo: "tipo:id" → { type, id, at, item } o { type, id, at, deleted } (l'ultimo di ognuno). */
+/**
+ * Il backup di questo profilo: { by, broken, urls }. by: "tipo:id" → { type, id, at, item } o { type, id, at, deleted }
+ * (l'ultimo di ognuno); broken: "tipo:id" → ora di una versione che c'è ma non si riesce a leggere (es. parti mancanti);
+ * urls: i relay letti fino in fondo, gli unici su cui si può scrivere senza coprire qualcosa che non si è visto.
+ */
 async function fetchBackup() {
   const { pk } = identity();
-  const evs = await pool().querySync(eloRelays(), { kinds: [KIND], authors: [pk], "#t": [TAG], limit: 5000 }, { maxWait: 7000 });
+  const { events: evs, byRelay } = await readRelays(pool(), eloRelays(), { kinds: [KIND], authors: [pk], "#t": [TAG] }, { paged: true });
   const by = new Map();
+  const broken = new Map();
   const mains = [];
   const parts = new Map(); // "tipo:id:at" → [testo delle parti]
   for (const ev of evs) {
@@ -194,28 +237,29 @@ async function fetchBackup() {
     }
   }
   for (let data of mains) {
+    const at = Number(data.at) || 0;
+    const name = `${data.type}:${data.id}`;
+    const unreadable = () => broken.set(name, Math.max(at, broken.get(name) ?? 0));
     try {
-      const at = Number(data.at) || 0;
       if (Number.isInteger(data.parts) && data.parts > 0) {
         // elemento spezzato: si riunisce solo se ci sono tutte le parti di questa versione
         const got = parts.get(`${data.type}:${data.id}:${at}`) ?? [];
-        if (got.filter((x) => typeof x === "string").length < data.parts) continue;
+        if (got.filter((x) => typeof x === "string").length < data.parts) { unreadable(); continue; }
         const whole = await unpack(got.slice(0, data.parts).join(""));
-        if (whole?.type !== data.type || whole?.id !== data.id) continue;
+        if (whole?.type !== data.type || whole?.id !== data.id) { unreadable(); continue; }
         data = whole;
       }
       if (!data.deleted) {
         const clean = ADAPTERS[data.type].clean;
         if (clean) data.item = data.item && typeof data.item === "object" ? clean(data.item) : null;
-        if (data.item?.id !== data.id) continue;
+        if (data.item?.id !== data.id) { unreadable(); continue; }
       }
-      const key = `${data.type}:${data.id}`;
-      if (!by.has(key) || by.get(key).at < at) by.set(key, { type: data.type, id: data.id, at, item: data.deleted ? null : data.item });
+      if (!by.has(name) || by.get(name).at < at) by.set(name, { type: data.type, id: data.id, at, item: data.deleted ? null : data.item });
     } catch {
-      /* non è un nostro backup leggibile */
+      unreadable();
     }
   }
-  return by;
+  return { by, broken, urls: [...byRelay.keys()] };
 }
 
 // ---------------------------------------------------------------- modifiche fatte qui → relay
@@ -251,45 +295,47 @@ let running = null;
  */
 export function syncProfileStore() {
   running ??= (async () => {
-    const backup = await fetchBackup();
+    const { pk } = identity();
+    const { by: backup, broken, urls } = await fetchBackup();
     const restored = Object.fromEntries(TYPES.map((t) => [t, 0]));
     let removed = 0;
     let uploaded = 0;
+    // profilo cambiato durante la lettura: questo backup è di quello di prima
+    if (identity().pk !== pk) return { restored, removed, uploaded };
     for (const [key, r] of backup) {
       const times = syncTimes();
       const dead = syncDeleted();
       const mine = localItem(r.type, r.id);
       if (!r.item) {
-        if (mine && (times[key] ?? 0) <= r.at) {
-          applyRemote(r.type, r.id, null, r.at);
-          removed++;
-        }
+        if (mine && (times[key] ?? 0) <= r.at && applyRemote(r.type, r.id, null, r.at)) removed++;
         continue;
       }
       if (dead[key] && dead[key].at >= r.at) continue; // cancellato qui dopo
       if (mine && (times[key] ?? 0) >= r.at) continue;
       if (!mine && r.type === "deck" && lists().deck.some((d) => sameDeck(d, r.item))) continue;
-      applyRemote(r.type, r.id, r.item, r.at);
-      restored[r.type]++;
+      if (applyRemote(r.type, r.id, r.item, r.at)) restored[r.type]++;
     }
     for (const [key, d] of Object.entries(syncDeleted())) {
       const [type, ...rest] = key.split(":");
       const id = rest.join(":");
       const r = backup.get(key);
-      if (!d.sent || (r && r.item && r.at < d.at)) await uploadDeletion(type, id).catch(() => {});
+      if (urls.length && identity().pk === pk && (!d.sent || (r && r.item && r.at < d.at))) await uploadDeletion(type, id, urls).catch(() => {});
     }
     const times = syncTimes();
     for (const [type, arr] of Object.entries(lists())) {
       for (const item of arr) {
         if (!item?.id || !uploadable(type, item)) continue;
         const key = `${type}:${item.id}`;
-        // mai modificato qui (es. salvato prima del backup sul profilo): conta come appena modificato
+        // mai modificato qui (es. salvato prima del backup sul profilo): conta come il più vecchio possibile, così non
+        // copre mai una versione vera che questa lettura non ha trovato
         if (!times[key]) {
-          times[key] = Date.now();
-          setSyncTimes(times);
+          times[key] = 1;
+          setSyncTimes({ ...syncTimes(), [key]: 1 });
         }
         const theirs = backup.get(key)?.at ?? -1;
-        if (times[key] > theirs && (await uploadItem(type, item.id).catch(() => false))) uploaded++;
+        // Solo sui relay letti per intero; una versione illeggibile si sostituisce solo con la stessa o una più nuova.
+        if (!urls.length || identity().pk !== pk || times[key] <= theirs || times[key] < (broken.get(key) ?? 0)) continue;
+        if (await uploadItem(type, item.id, urls).catch(() => false)) uploaded++;
       }
     }
     const any = Object.values(restored).reduce((a, b) => a + b, removed);
@@ -301,5 +347,6 @@ export function syncProfileStore() {
 
 // Profilo importato (o nuovo): i suoi mazzi, combo, cube... arrivano, quelli di questo browser si aggiungono al suo backup.
 window.addEventListener("helios-identity", () => {
-  syncProfileStore().catch(() => {});
+  // dopo l'allineamento in corso, che è del profilo di prima
+  (running ?? Promise.resolve()).catch(() => {}).then(() => syncProfileStore()).catch(() => {});
 });

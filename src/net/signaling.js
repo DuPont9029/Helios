@@ -155,7 +155,9 @@ export async function createInvite() {
   const ice = await resolveIceServers();
   const link = new PeerLink(ice, { initiator: true, trickle: false, forceRelay: settings.forceRelay });
   const offer = await link.createOffer();
-  return { link, code: await packSignal({ v: 1, sdp: offer, ice }) };
+  // Le credenziali del server TURN personale non vanno nel codice (passa da una chat): all'altro basta il percorso
+  // TURN dell'host, che è già nell'offerta. Quelle temporanee del sito invece valgono per entrambi.
+  return { link, code: await packSignal({ v: 1, sdp: offer, ice: settings.turnMode === "custom" ? [] : ice }) };
 }
 
 /** Ospite: incolla l'invito, ottiene il codice risposta da rimandare all'host. */

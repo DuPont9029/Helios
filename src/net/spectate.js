@@ -11,6 +11,7 @@ import * as nip44 from "nostr-tools/nip44";
 import { db } from "../data/db.js";
 import { toHex, fromHex } from "./identity.js";
 import { publishEvent, subscribeRelays } from "./social.js";
+import { encode, decode } from "./peer.js";
 
 const KIND = 30078;
 const CHUNK = 250; // risposte per evento (restano sotto i 64 KB di NIP-44)
@@ -110,7 +111,7 @@ export class Broadcast {
       kind: KIND,
       created_at: at,
       tags: [["d", d], ["expiration", String(at + TTL_S)]],
-      content: nip44.v2.encrypt(JSON.stringify(data), this.key),
+      content: nip44.v2.encrypt(encode(data), this.key), // encode: alcune risposte contengono BigInt (Declare a Type)
     }, this.sk);
     publishEvent(ev).then((n) => !n && console.warn(`Spectators: the relays did not accept "${d}"`));
   }
@@ -159,7 +160,7 @@ export function watchStream(info, { onConfig, onResponses, onEnd }) {
     const d = ev.tags.find((t) => t[0] === "d")?.[1] ?? "";
     let data;
     try {
-      data = JSON.parse(nip44.v2.decrypt(ev.content, key));
+      data = decode(nip44.v2.decrypt(ev.content, key));
     } catch {
       return;
     }

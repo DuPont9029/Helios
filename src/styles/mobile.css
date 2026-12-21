@@ -249,7 +249,12 @@ html.mobile.landscape .lp-op { right: 8px; top: 6px; }
 html.mobile.landscape .duel-dock { right: 8px; bottom: 8px; }
 html.mobile.landscape .duel-info { top: 92px; }
 html.mobile.landscape .duel-main.field3d .log-btn, html.mobile.landscape .log-btn { top: 8px; bottom: auto; left: 8px; transform: none; }
-html.mobile.landscape .pick-bar { bottom: calc(var(--hand-cw) * 0.85 + 10px); }
+/* scelte sul campo: nella colonna libera a destra del campo, sopra i comandi in basso (sopra la mano coprivano le
+   zone centrali delle Magie/Trappole, che si devono poter toccare) */
+html.mobile.landscape .pick-bar {
+  left: auto; right: 8px; bottom: 62px; transform: none; box-sizing: border-box;
+  width: max-content; max-width: calc((var(--vw) * 100 - var(--zh) * 7.9) / 2 - 12px);
+}
 /* carta guardata: a sinistra a tutta altezza, come sul desktop */
 html.mobile.landscape .card-peek { left: 8px; right: auto; top: 8px; bottom: auto; width: min(400px, 48vw); transform: translateX(-12px); }
 html.mobile.landscape .card-peek.show { transform: none; }

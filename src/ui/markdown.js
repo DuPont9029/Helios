@@ -5,16 +5,20 @@
 const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
 function inline(text) {
-  const codes = [];
-  let s = esc(text).replace(/`([^`]+)`/g, (_, c) => `\u0000${codes.push(c) - 1}\u0000`);
+  // Il codice e i tag dei link già fatti escono dal testo (al loro posto \0numero\0) e tornano alla fine: le regole
+  // dopo non li toccano. Se no un indirizzo dentro un altro (es. "https://a(https://b") chiuderebbe l'attributo href.
+  const done = [];
+  const keep = (html) => `\u0000${done.push(html) - 1}\u0000`;
+  const open = (url) => `<a href="${url}" target="_blank" rel="noopener noreferrer">`;
+  let s = esc(text.replace(/\u0000/g, "")).replace(/`([^`]+)`/g, (_, c) => keep(`<code>${c}</code>`));
   s = s
-    .replace(/!?\[([^\]]*)\]\(([^)\s]+)\)/g, (m, label, url) => (/^(https?:|mailto:)/i.test(url) ? `<a href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>` : m))
-    .replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, '$1<a href="$2" target="_blank" rel="noopener noreferrer">$2</a>')
+    .replace(/!?\[([^\]]*)\]\(([^)\s\u0000]+)\)/g, (m, label, url) => (/^(https?:|mailto:)/i.test(url) ? `${keep(open(url))}${label}</a>` : m))
+    .replace(/(^|[\s(])(https?:\/\/[^\s<)\u0000]+)/g, (_, pre, url) => `${pre}${keep(`${open(url)}${url}</a>`)}`)
     .replace(/\*\*(.+?)\*\*|__(.+?)__/g, (_, a, b) => `<strong>${a ?? b}</strong>`)
     .replace(/(^|[^*\w])\*(?!\s)(.+?)\*(?!\w)/g, "$1<em>$2</em>")
     .replace(/(^|[^_\w])_(?!\s)(.+?)_(?!\w)/g, "$1<em>$2</em>")
     .replace(/~~(.+?)~~/g, "<del>$1</del>");
-  return s.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${codes[i]}</code>`);
+  return s.replace(/\u0000(\d+)\u0000/g, (_, i) => done[i]);
 }
 
 const cells = (line) => line.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());

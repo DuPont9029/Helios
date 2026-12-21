@@ -8,9 +8,10 @@ import { banlistByName, validateDeck } from "../deck/deck.js";
 import { validSleeve } from "../data/sleeve.js";
 import { validPendulumIcons } from "../data/pendulum.js";
 import { validMoai } from "../data/moai.js";
-import { validMessage, cleanOptions } from "./guard.js";
+import { validMessage, cleanOptions, BAD_RESPONSE, MAX_SIZE } from "./guard.js";
+import { encode } from "./peer.js";
 import { useRemoteBanlist } from "../data/custom-banlists.js";
-import { customCardsForSending, useRemoteCards } from "../data/custom-cards.js";
+import { customCardsForSending, useRemoteCards, restoreOwnCards } from "../data/custom-cards.js";
 import { identity } from "./identity.js";
 import { RankedGame } from "./elo.js";
 
@@ -39,6 +40,8 @@ export class LinkMux {
     this.queue = new Map();
     this.waiters = new Map();
     this.future = [];
+    this.rankedGames = []; // partite classificate di questo collegamento (addRanked)
+    this.strayResults = [];
     link.addEventListener("message", (e) => this.dispatch(e.detail));
   }
 
@@ -48,7 +51,12 @@ export class LinkMux {
 
   dispatch(msg) {
     // Messaggi dell'avversario: solo quelli con la forma prevista (vedi guard.js).
-    if (!validMessage(msg)) return;
+    if (!validMessage(msg)) {
+      // Una mossa scartata non arriverà più: il duello lo deve sapere, altrimenti la aspetterebbe per sempre.
+      if ((msg?.t !== "resp" && msg?.t !== BAD_RESPONSE) || !Number.isInteger(msg.g)) return;
+      msg = { t: BAD_RESPONSE, g: msg.g };
+    }
+    if (msg.t === "rank-result") return this.rankResult(msg);
     const g = msg.g ?? this.game;
     if (g < this.game) return; // residuo di una partita già chiusa
     if (g > this.game) {
@@ -62,6 +70,22 @@ export class LinkMux {
     if (h) return h(msg);
     if (!this.queue.has(t)) this.queue.set(t, []);
     if (this.queue.get(t).length < MAX_QUEUED) this.queue.get(t).push(msg);
+  }
+
+  /**
+   * Firma del risultato di una classificata: va alla partita di cui è l'hash, non a quella in corso. In una serie il
+   * duello successivo comincia subito, spesso prima che le due firme siano arrivate.
+   */
+  rankResult(msg) {
+    const game = this.rankedGames.find((x) => x.owns(msg.hash));
+    if (game) game.receiveResult(msg);
+    else if (this.strayResults.length < 20) this.strayResults.push(msg);
+  }
+
+  /** Classificata iniziata (le due firme dello start ci sono): da qui riceve le sue firme, anche quelle già arrivate. */
+  addRanked(game) {
+    this.rankedGames = [...this.rankedGames.slice(-9), game];
+    for (const m of this.strayResults.splice(0)) if (game.owns(m.hash)) game.receiveResult(m);
   }
 
   /** Passa alla partita successiva: svuota code e gestori di quella vecchia, consegna i messaggi già arrivati della nuova. */
@@ -83,6 +107,8 @@ export class LinkMux {
   next(t, timeoutMs = 120000) {
     const q = this.queue.get(t);
     if (q?.length) return Promise.resolve(q.shift());
+    // Collegamento già chiuso (es. mentre si faceva il side deck): non arriverà più niente.
+    if (this.link.closed) return Promise.reject(new Error("Your opponent left"));
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error(`Timed out waiting for "${t}"`)), timeoutMs);
       const onClose = (e) => {
@@ -99,8 +125,9 @@ export class LinkMux {
     });
   }
 
-  send(msg) {
-    this.link.send({ ...msg, g: this.game });
+  /** g: la partita del messaggio, se non è quella in corso (firme di una classificata appena finita). */
+  send(msg, g = this.game) {
+    this.link.send({ ...msg, g });
   }
 
   /** Restituisce la funzione per smettere di ascoltare. */
@@ -151,9 +178,38 @@ function seedFrom(bytes) {
  * Carte personalizzate del mazzo da mandare nel "hello" (anche quelle del Side Deck: possono entrare tra un duello e
  * l'altro), con l'artwork ridotto quanto basta per stare in un messaggio.
  */
-async function myCustomCards(deck) {
-  const list = await customCardsForSending([...(deck.main ?? []), ...(deck.extra ?? []), ...(deck.side ?? [])], 250_000);
+async function myCustomCards(deck, budget) {
+  const list = await customCardsForSending([...(deck.main ?? []), ...(deck.extra ?? []), ...(deck.side ?? [])], Math.min(250_000, budget));
   return list.length ? list : undefined;
+}
+
+/** Un messaggio sta nel collegamento? Conta il limite di chi lo riceve (caratteri) e quello del DataChannel (byte). */
+function fits(mux, msg) {
+  const text = encode(msg);
+  return text.length <= MAX_SIZE - 1024 && new TextEncoder().encode(text).length <= (mux.link.maxMessage ?? Infinity) - 1024;
+}
+
+/**
+ * Fa stare il "hello" in un messaggio. Prima si riducono gli artwork delle carte personalizzate (fino a toglierli),
+ * poi si tolgono le parti solo estetiche. Mazzo, regole, banlist e script non si toccano: se non bastano, un errore.
+ */
+export async function fitHello(mux, msg, deck) {
+  const limit = Math.min(MAX_SIZE, mux.link.maxMessage ?? Infinity) - 2048;
+  msg.custom = await myCustomCards(deck, Math.max(0, limit - new TextEncoder().encode(encode(msg)).length));
+  if (fits(mux, msg)) return msg;
+  for (const drop of [
+    () => (msg.avatar = null),
+    () => msg.moai && (msg.moai = { ...msg.moai, drawing: "" }),
+    () => (msg.pendulum = null),
+    () => (msg.sleeve = null),
+  ]) {
+    drop();
+    if (fits(mux, msg)) {
+      console.warn("Some cosmetics were not sent to the opponent: the initial data was too large");
+      return msg;
+    }
+  }
+  throw new Error("Your custom cards and custom banlist are too large to send to your opponent: use fewer custom cards or shorter scripts");
 }
 
 /** Foto del profilo dalla rete: solo un data URL d'immagine piccolo (come le schede, net/public-profile.js). */
@@ -163,7 +219,6 @@ function validAvatar(v) {
 
 export async function negotiate(mux, opts) {
   const myRand = randomHex();
-  const myCustom = await myCustomCards(opts.deck);
   const helloMsg = {
     t: "hello",
     v: PROTOCOL,
@@ -182,13 +237,16 @@ export async function negotiate(mux, opts) {
     // Partite classificate (ELO): identità del giocatore e se vuole che il duello conti.
     pk: identity().pk,
     ranked: !!opts.ranked,
-    // Carte personalizzate del mio mazzo (dati, script e artwork piccolo): l'avversario le vede e le gioca uguali.
-    custom: myCustom,
+    // Questo client conferma le rese ("surrender-ok", vedi DuelSession.surrender); i client di prima non lo mandano.
+    ack: true,
     // Campi in più di chi chiama (es. la decklist registrata in un torneo TCG/OCG).
     ...(opts.extraHello ?? {}),
   };
-  // La foto è facoltativa: se con le carte personalizzate il messaggio supera il limite (net/guard.js) si toglie.
-  if (helloMsg.avatar && JSON.stringify(helloMsg).length > 380 * 1024) helloMsg.avatar = null;
+  // Carte personalizzate del mio mazzo (dati, script e artwork piccolo): l'avversario le vede e le gioca uguali.
+  // Prima tornano le mie versioni: una partita o un replay di prima possono averne lasciata un'altra.
+  await restoreOwnCards();
+  await fitHello(mux, helloMsg, opts.deck);
+  const myCustom = helloMsg.custom;
   mux.send(helloMsg);
   const hello = await mux.next("hello", opts.helloTimeout);
   if (hello.v !== PROTOCOL) throw new Error("Protocol version mismatch: both players must update the client");
@@ -204,7 +262,7 @@ export async function negotiate(mux, opts) {
   // Limited: le regole del mazzo sono quelle del draft (Main almeno 30, Extra al massimo 15, copie come draftate).
   const theirErrors = options.limited
     ? limitedErrors(hello.deck)
-    : validateDeck(hello.deck ? { ...hello.deck, side: [] } : { main: [], extra: [], side: [] }, banlist, { allowUnofficial: options.allowUnofficial, pointCap: options.pointCap });
+    : validateDeck(hello.deck ? { ...hello.deck, side: [] } : { main: [], extra: [], side: [] }, banlist, { allowUnofficial: options.allowUnofficial, pointCap: options.pointCap, noLimits: options.noLimits });
   if (theirErrors.length) {
     mux.send({ t: "reject", reason: `Invalid Deck for banlist "${options.banlist || "none"}":\n${theirErrors.slice(0, 6).join("\n")}` });
     throw new Error(`Your opponent's Deck is invalid:\n${theirErrors.slice(0, 6).join("\n")}`);
@@ -255,9 +313,11 @@ export async function negotiate(mux, opts) {
   // con l'impronta del seed comune come id della partita. Se le firme non vanno, il duello si gioca lo stesso.
   let ranked = null;
   if (opts.ranked && hello.ranked === true && hello.pk && hello.pk !== identity().pk) {
-    const game = new RankedGame({ match: hex(digest), me: { pk: identity().pk, name: opts.name }, opp: { pk: hello.pk, name: theirName }, send: (m) => mux.send(m) });
+    const g = mux.game;
+    const game = new RankedGame({ match: hex(digest), me: { pk: identity().pk, name: opts.name }, opp: { pk: hello.pk, name: theirName }, send: (m) => mux.send(m, g) });
     try {
       await game.begin(() => mux.next("rank-start", 20000));
+      mux.addRanked(game);
       ranked = game;
     } catch (e) {
       console.warn("Ranked:", e.message);
@@ -278,6 +338,7 @@ export async function negotiate(mux, opts) {
     iWinToss,
     options,
     ranked,
+    surrenderAck: hello.ack === true,
     // Chiave pubblica e nome dell'avversario (per aggiungerlo agli amici).
     opponent: /^[0-9a-f]{64}$/.test(hello.pk ?? "") && hello.pk !== identity().pk ? { pk: hello.pk, name: theirName } : null,
     // Online i mazzi si mescolano sempre (con il seed comune): nessuna opzione per pescare in ordine.

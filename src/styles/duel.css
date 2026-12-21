@@ -125,6 +125,8 @@
 .zone.removed { border-style: dashed; opacity: 0.85; }
 .zone.pz { display: none; }
 .duel-field.has-pz .zone.pz { display: grid; }
+/* Zone Pendulum separate (Master Rule 3): quelle dell'avversario prendono il posto delle Extra Monster Zone. */
+.duel-field.has-pz .zone.emz { visibility: hidden; }
 .zone.pz::before { content: "PEND."; bottom: 5%; }
 .zone.occupied::before { content: none; }
 .zone.pile { cursor: pointer; }
@@ -606,16 +608,17 @@ body:has(.modal-backdrop:not(.closing):not(.minimized)) .duel-float { display: f
 
 /* Auto-play del Trainer: il duello non accetta clic (campo, mano, comandi, pannello della combo); restano
    l'interruttore e la pausa dell'auto-play, la velocità delle animazioni, lo schermo intero, lo scorrimento
-   dei pannelli e "Leave". */
-.duel-screen.autoplaying .duel-main > :not(.duel-dock),
+   dei pannelli, il pulsante che riapre il pannello (chiuso in pausa non si poteva più riprendere), "■ Stop" del
+   video e "Leave". */
+.duel-screen.autoplaying .duel-main > :not(.duel-dock, .log-btn, .video-btn),
 .duel-screen.autoplaying .duel-dock .chain-mode, .duel-screen.autoplaying .duel-dock .autoplace-btn,
 .duel-screen.autoplaying .settings-menu .btn.danger,
-.duel-screen.autoplaying .trainer-btns,
+.duel-screen.autoplaying .trainer-btns > :not(.video-btn),
 .duel-screen.autoplaying .trainer-toggles > :not(.trainer-auto),
 .duel-float.autoplaying .chain-mode { pointer-events: none; }
 .duel-screen.autoplaying .duel-dock .chain-mode, .duel-screen.autoplaying .duel-dock .autoplace-btn,
 .duel-screen.autoplaying .settings-menu .btn.danger,
-.duel-screen.autoplaying .trainer-btns,
+.duel-screen.autoplaying .trainer-btns > :not(.video-btn),
 .duel-screen.autoplaying .trainer-toggles > :not(.trainer-auto) { opacity: 0.45; }
 
 /* Chi guarda (replay, video del Trainer: DuelView.setWatch): niente comandi che servono solo a chi gioca (catena,

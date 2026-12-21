@@ -14,9 +14,10 @@ const blank = () => ({
 
 export class StatsRecorder {
   /** me: indice del core del giocatore; base: risposte già date prima (giocata di prova da un momento). */
-  constructor(me, { base = 0, onChange = null } = {}) {
+  constructor(me, { base = 0, onChange = null, maxActions = MAX_ACTIONS } = {}) {
     this.me = me;
     this.base = base;
+    this.maxActions = maxActions; // il report ne tiene un numero limitato, il visore dei replay tutte
     this.onChange = onChange;
     this.events = []; // { h, turn, k, p, n?, code? }
     this.actions = []; // { seq, p, turn, phase, text, codes, details: [{ seq, text, codes }], ms }
@@ -98,7 +99,7 @@ export class StatsRecorder {
     if (!d.main && last && last.p === p && last.turn === snapshot.turn) {
       if (last.details.length < 12) last.details.push({ seq, text: d.text, codes: d.codes });
       if (ms != null) last.ms = (last.ms ?? 0) + ms;
-    } else if (this.actions.length < MAX_ACTIONS) {
+    } else if (this.actions.length < this.maxActions) {
       this.actions.push({ seq, p, turn: snapshot.turn, phase: phaseShort(snapshot.phase), text: d.text, codes: d.codes, details: [], ms });
     }
     this.onChange?.();

@@ -134,7 +134,7 @@ export function optionsForm({ host = true } = {}) {
   delPreset.addEventListener("click", async () => {
     const p = userPresets()[+preset.value.slice(1)];
     if (!p || !(await confirmModal("Delete preset", `Delete the preset "${p.name}"?`, "Delete", "Cancel", { danger: true }))) return;
-    settings.gamePresets = userPresets().filter((x) => x !== p);
+    settings.gamePresets = userPresets().filter((x) => x.name !== p.name);
     settings.lastPreset = "";
     drawPresets("");
   });
@@ -475,6 +475,11 @@ function coinToss(state) {
   };
 }
 
+// Differenza ammessa tra gli orologi dei due giocatori per la fine del tempo del turno (torneo TCG/OCG).
+const CLOCK_SKEW_MS = 2 * 60 * 1000;
+// Attesa massima della conferma di una resa dal side deck (poi vale comunque).
+const CONCEDE_ACK_MS = 15000;
+
 /**
  * Accordo sul duello (seed commit-reveal, lancio della moneta) e avvio della sessione sul collegamento già aperto.
  * Usata sia per il primo duello sia per le rivincite (stesso mux, partita successiva).
@@ -485,19 +490,35 @@ async function playMatch(app, match, old = null) {
   const prev = old && (old.winner === 0 || old.winner === 1) ? old.winner : null;
   const iFirst = prev == null ? null : prev !== old.cfg.me;
   // Duello successivo di una partita al meglio di N: prima il side deck (l'avversario aspetta il nostro "hello").
-  const nextGame = !!(old && match.series && !match.series.over);
+  const nextGame = !!(old && match.series && match.series.bestOf > 1 && !match.series.over);
   // Resa dell'avversario dal suo side deck: la partita finisce, chiudendo il nostro side deck o l'attesa.
   let side = null;
   let conceded = null;
-  const opponentConceded = new Promise((resolve) => match.mux.on("concede", () => resolve((conceded = true))));
+  let conceding = false; // mi sono arreso io, si aspetta la conferma
+  const opponentConceded = new Promise((resolve) => match.mux.on("concede", () => {
+    // Le due rese si sono incrociate: tutti e due i client lo vedono (nessuno dei due manda la conferma).
+    if (!conceding) match.mux.send({ t: "concede-ok" });
+    resolve((conceded = true));
+  }));
   // Torneo TCG/OCG: tempo del turno finito (qui o dall'avversario), nessun duello in più.
   let timeIsUp = false;
-  const opponentTimeUp = new Promise((resolve) => match.mux.on("timeup", () => resolve((timeIsUp = true))));
+  const opponentTimeUp = new Promise((resolve) => match.mux.on("timeup", () => {
+    // Solo se il tempo è finito anche qui: altrimenti chi è in vantaggio chiuderebbe la partita quando vuole.
+    if (match.timeUp?.(CLOCK_SKEW_MS)) resolve((timeIsUp = true));
+    else console.warn("Ignored a timeup message: the round time is not over");
+  }));
   const endByTime = () => {
     side?.close({ surrendered: false, opponent: true });
     match.series.over = true;
     const [a, b] = match.series.wins;
-    old?.concludeMatch({ won: a > b, why: a === b ? "Time: the Match is a draw" : "Time: the Match ends with the Game score" });
+    old?.concludeMatch({ won: a === b ? null : a > b, why: a === b ? "Time: the Match is a draw" : "Time: the Match ends with the Game score" });
+    return null;
+  };
+  // Si sono arresi tutti e due dal side deck: vale il punteggio in game, uguale per entrambi.
+  const endByBoth = () => {
+    match.series.over = match.bothConceded = true;
+    const [a, b] = match.series.wins;
+    old.concludeMatch({ won: a === b ? null : a > b, why: a === b ? "Both players surrendered: the Match is a draw" : "Both players surrendered: the Match ends with the Game score" });
     return null;
   };
   // Torneo Limited: chi si arrende perde la partita anche nel punteggio (il risultato va in classifica).
@@ -516,20 +537,39 @@ async function playMatch(app, match, old = null) {
     match.mux.send({ t: "timeup" });
     return endByTime();
   }
+  // L'avversario può uscire mentre si fa il side deck: non si aspetta il suo "hello".
+  if (match.mux.closed && !conceded) throw new Error("Your opponent left");
+  const opponentGone = new Promise((resolve) => match.mux.onClose(() => resolve({ gone: true })));
   if (nextGame) {
     const opts = match.host ? match.options : match.lastOptions;
     // Torneo Limited: side nel deck builder del pool, con Main ed Extra Deck della stessa dimensione.
     side = match.sideEditor
       ? match.sideEditor(match.deck, match.series.game)
-      : openSideEditor(match.deck, { banlist: opts?.banlist, allowUnofficial: opts?.allowUnofficial, pointCap: opts?.pointCap, noLimits: opts?.noLimits, game: match.series.game });
-    const d = await Promise.race([side, opponentConceded.then(() => ({ opponent: true })), opponentTimeUp.then(() => ({ time: true }))]);
+      : openSideEditor(match.deck, { banlist: opts?.banlist, allowUnofficial: opts?.allowUnofficial, pointCap: opts?.pointCap, noLimits: opts?.noLimits, game: match.series.game, check: match.checkSide });
+    const d = await Promise.race([side, opponentConceded.then(() => ({ opponent: true })), opponentTimeUp.then(() => ({ time: true })), opponentGone]);
     if (d?.time || timeIsUp) return endByTime();
     if (d?.opponent || conceded) return endByConcede();
+    if (d?.gone) {
+      side.close({ surrendered: false, opponent: true });
+      throw new Error("Your opponent left");
+    }
     if (d?.surrendered) {
+      conceding = true;
       match.mux.send({ t: "concede" });
+      // I client di prima non confermano: non si aspetta.
+      if (match.lastAck) {
+        const confirmed = new Promise((resolve) => match.mux.on("concede-ok", resolve));
+        await Promise.race([confirmed, opponentConceded, opponentGone, new Promise((r) => setTimeout(r, CONCEDE_ACK_MS))]);
+        if (conceded) return endByBoth();
+      }
       forfeit(false);
       old.concludeMatch({ won: false, why: "You surrendered the match" });
       return null;
+    }
+    // Il tempo del turno può finire durante il side: nessun altro duello.
+    if (match.timeUp?.()) {
+      match.mux.send({ t: "timeup" });
+      return endByTime();
     }
     match.deck = d ?? match.deck;
   } else if (old) match.deck = match.savedDeck ?? match.deck;
@@ -556,6 +596,8 @@ async function playMatch(app, match, old = null) {
     result = await Promise.race([talk, opponentConceded.then(() => null), opponentTimeUp.then(() => null)]);
     if (!result && timeIsUp && match.series) return endByTime();
     if (!result) return endByConcede();
+    // Collegamento chiuso durante l'accordo (l'avversario, o io tornando indietro): il duello non si apre.
+    if (match.mux.closed) throw new Error("Your opponent left");
   } catch (err) {
     toss.lost?.close();
     throw err;
@@ -576,6 +618,7 @@ async function playMatch(app, match, old = null) {
   }
   // Partita al meglio di N (opzione dell'host): punteggio condiviso dalle rivincite, nuova a partita finita.
   match.lastOptions = result.options;
+  match.lastAck = result.surrenderAck;
   if (!match.series || match.series.over) match.series = newSeries(result.options.bestOf);
   const controllers = result.me === 0 ? ["local", "remote"] : ["remote", "local"];
   // Rivincita: la sessione precedente si chiude solo ora (senza chiudere il collegamento).
@@ -585,10 +628,14 @@ async function playMatch(app, match, old = null) {
   }
   startSession(app, {
     controllers, me: result.me, names: result.names, reveal: false, duel: result.duel, timer: result.options.timer, sleeves: result.sleeves, pendulums: result.pendulums, moais: result.moais, mux: match.mux,
+    surrenderAck: result.surrenderAck,
     ...(match.onExit ? { onExit: () => match.onExit(app.current) } : {}),
     ranked: result.ranked,
     sideDeck: match.series.bestOf > 1,
     match: match.series,
+    // Torneo: a partita finita il risultato è quello, una rivincita lo sostituirebbe (un duello singolo in pareggio che
+    // non vale come risultato si rigioca).
+    finalMatch: match.limited ? (s) => (match.series.bestOf > 1 ? match.series.over : !s.drawn || match.draws) : null,
     onRematch: (old) => {
       // Sincrono rispetto al messaggio "rematch": da qui in poi i messaggi appartengono alla partita nuova.
       match.mux.newGame();
@@ -633,18 +680,26 @@ function showPlayerInfo(session, opponentPk, opponentAvatar = "") {
  * best of del torneo), mazzi dal pool, side nel deck builder del pool. onDone({ wins: [mie, sue], won }) a partita
  * finita; null se è stata interrotta senza un vincitore. Chi esce a metà perde, chi resta vince.
  */
-export async function playTournamentMatch(app, { link, host, deck, bestOf, sideEditor, onDone, options = null, timeUp = null, extraHello = null, checkHello = null }) {
+export async function playTournamentMatch(app, { link, host, deck, bestOf, sideEditor, onDone, options = null, timeUp = null, extraHello = null, checkHello = null, checkSide = null, draws = false }) {
   const mux = new LinkMux(link);
   let reported = false;
   const report = (session) => {
     if (reported) return;
     reported = true;
+    // Duello interrotto da un errore di questo client: nessun risultato da pubblicare.
+    if (session?.voided && !match.series?.over) return onDone?.(null);
     const s = match.series;
     const need = Math.floor((s?.bestOf ?? bestOf) / 2) + 1;
     let result = null;
     // Best of 1: il punteggio della partita non si aggiorna, vale il vincitore del duello.
     const single = s && s.bestOf === 1 && !s.over && session?.over && (session.winner === 0 || session.winner === 1);
-    if (single) result = session.winner === session.cfg.me ? { wins: [1, 0], won: true } : { wins: [0, 1], won: false };
+    // Duello singolo in pareggio: 0-0 se il torneo accetta i pareggi, altrimenti nessun risultato (si rigioca).
+    if (s && s.bestOf === 1 && !s.over && session?.over && session.drawn) {
+      if (draws) result = { wins: [0, 0], won: false };
+      else return onDone?.(null, { drawn: true });
+    } else if (single) result = session.winner === session.cfg.me ? { wins: [1, 0], won: true } : { wins: [0, 1], won: false };
+    // Resa di entrambi in parità dove serve un vincitore: si rigioca.
+    else if (match.bothConceded && s.wins[0] === s.wins[1] && !draws) return onDone?.(null, { drawn: true });
     else if (s?.over) result = { wins: [...s.wins], won: s.wins[0] > s.wins[1] };
     else if (session?.rematch?.oppLeft) result = { wins: [need, s?.wins?.[1] ?? 0], won: true };
     else if (s) result = { wins: [s.wins[0], need], won: false };
@@ -662,6 +717,8 @@ export async function playTournamentMatch(app, { link, host, deck, bestOf, sideE
     timeUp,
     extraHello,
     checkHello,
+    checkSide,
+    draws,
   };
   try {
     await playMatch(app, match);
@@ -709,16 +766,32 @@ export function showOnline(app, { join = null, tab = null } = {}) {
     if (mmScene) kind === "error" ? mmScene.failed(t) : mmScene.status(t, kind);
   };
   let cancel = () => {};
+  let gone = false; // pagina lasciata: i collegamenti che arrivano dopo si chiudono
+  let active = null; // collegamento su cui si sta accordando o giocando la partita
+  let guestLink = null;
 
   const getDeck = () => decks.find((d) => d.id === deck.value);
 
   // Dopo il collegamento WebRTC: accordo sul duello e avvio.
-  const onConnected = async (link, host) => {
+  // Un solo collegamento alla volta: quelli che arrivano mentre ce n'è già uno (o a pagina lasciata) si chiudono.
+  const onConnected = async (link, host, room = false) => {
+    if (gone || active) return link.close();
+    active = link;
+    const others = [hostLink, guestLink].filter((l) => l && l !== link);
+    hostLink = guestLink = null;
+    others.forEach((l) => l.close());
+    if (!room) cancel();
+    if (search) stopSearch("Search stopped.");
+    if (!(await startOnline(link, host))) active = null;
+  };
+  /** true se la partita è cominciata. */
+  const startOnline = async (link, host) => {
     stopWatch();
     invited = null;
     clearTimeout(inviteTimer);
     const mux = new LinkMux(link);
     const route = await link.routeInfo().catch(() => null);
+    if (gone) return void link.close();
     const via = route?.local === "nostr" ? "through the Nostr relays (slower than P2P)" : route ? (route.local === "relay" || route.remote === "relay" ? "via TURN (relay)" : route.local === "host" && route.remote === "host" ? "over local network" : "direct P2P (STUN)") : "";
     setStatus(`Connected ${via}${route?.rtt != null ? `, ping ${route.rtt} ms` : ""}. Agreeing on rules...`, "ok");
     // Matchmaking: il collegamento P2P si vede formarsi, poi la schermata lascia il posto al duello.
@@ -726,14 +799,14 @@ export function showOnline(app, { join = null, tab = null } = {}) {
       const sc = mmScene;
       sc.connected(route);
       await new Promise((r) => setTimeout(r, 1600));
-      if (mmScene !== sc) return link.close(); // annullato nel frattempo
+      if (mmScene !== sc) return void link.close(); // annullato nel frattempo
       closeMmScene();
     }
     // Mazzo e regole restano quelli del primo accordo anche per le rivincite.
     const match = { mux, host, deck: getDeck(), options: host ? opts.read() : undefined };
     // Mazzo non valido (es. oltre il massimo di carte): non si gioca. L'host lo controlla con le sue regole,
-    // l'ospite senza banlist (quella dell'host la controlla l'host).
-    const errors = validateDeck(match.deck, host && match.options.banlist ? banlistByName(match.options.banlist) : null, { allowUnofficial: host ? match.options.allowUnofficial : true, pointCap: host ? match.options.pointCap : undefined, noLimits: host ? match.options.noLimits : false });
+    // l'ospite senza limiti (non conosce ancora le regole: il suo mazzo lo controlla l'host).
+    const errors = validateDeck(match.deck, host && match.options.banlist ? banlistByName(match.options.banlist) : null, { allowUnofficial: host ? match.options.allowUnofficial : true, pointCap: host ? match.options.pointCap : undefined, noLimits: host ? match.options.noLimits : true });
     if (errors.length) {
       setStatus(`Your Deck cannot be used: ${errors.slice(0, 3).join(" · ")}`, "error");
       link.close();
@@ -741,6 +814,7 @@ export function showOnline(app, { join = null, tab = null } = {}) {
     }
     try {
       await playMatch(app, match);
+      return true;
     } catch (err) {
       console.error(err);
       setStatus(err.message, "error");
@@ -759,17 +833,23 @@ export function showOnline(app, { join = null, tab = null } = {}) {
   // quiet: il codice non va negli appunti (lo riceve l'amico invitato). Restituisce il codice della stanza.
   const viaServer = async (room, { forceNostr = false, quiet = false } = {}) => {
     cancel();
+    let current = true;
+    cancel = () => (current = false);
     if (room === null && !checkDeck(getDeck(), opts.read())) return null;
     const nostr = room ? isNostrCode(room) : useNostr || forceNostr;
     let c;
     if (nostr) {
       setStatus("Preparing STUN/TURN...");
       const iceServers = await resolveIceServers();
+      if (gone || !current) return null; // annullato nel frattempo
       c = connectViaNostr({ room, iceServers, forceRelay: settings.forceRelay, onStatus: (t) => setStatus(t) });
     } else c = connectViaServer({ room, onStatus: (t) => setStatus(t) });
-    cancel = c.cancel;
+    cancel = () => {
+      current = false;
+      c.cancel();
+    };
     c.room.then(async (code) => {
-      if (room || quiet) return;
+      if (room || quiet || !current) return;
       roomCode.textContent = code;
       // Come per i codici invito: il codice della stanza va subito negli appunti, pronto da mandare.
       ownCodes.add(code);
@@ -778,7 +858,7 @@ export function showOnline(app, { join = null, tab = null } = {}) {
         setStatus(`Room ${code} created and copied to the clipboard: send it to your opponent and wait here.`, "ok");
       }
     });
-    c.ready.then(({ link, host }) => onConnected(link, host)).catch((e) => setStatus(e.message, "error"));
+    c.ready.then(({ link, host }) => (current ? onConnected(link, host, true) : link.close())).catch((e) => current && setStatus(e.message, "error"));
     return c.room;
   };
 
@@ -816,12 +896,18 @@ export function showOnline(app, { join = null, tab = null } = {}) {
     return ok ? `Your ${what} code was copied to the clipboard: send it to the other player.` : `Copy your ${what} code with the button below and send it to the other player.`;
   };
 
+  // Contano solo l'ultimo invito e l'ultima risposta generati: gli altri si chiudono.
+  let hostTry = 0;
+  let guestTry = 0;
   const hostGenerate = async () => {
     if (!checkDeck(getDeck(), opts.read())) return;
     hostLink?.close();
+    hostLink = null;
+    const mine = ++hostTry;
     setStatus("Gathering ICE candidates (STUN/TURN)...");
     try {
       const { link, code } = await createInvite();
+      if (gone || active || mine !== hostTry) return link.close();
       hostLink = link;
       inviteOut.value = code;
       answerIn.value = "";
@@ -846,15 +932,23 @@ export function showOnline(app, { join = null, tab = null } = {}) {
   };
 
   const guestRespond = async () => {
+    guestLink?.close();
+    guestLink = null;
+    const mine = ++guestTry;
     setStatus("Preparing response...");
     try {
       const invite = inviteIn.value.trim();
       const { link, code } = await acceptInvite(invite);
+      if (gone || active || mine !== guestTry) return link.close();
+      guestLink = link;
       usedInvite = invite;
       answerOut.value = code;
       const msg = await autoCopy(code, "response");
       setStatus(`${msg}\nThen wait for the host to connect.`, "ok");
-      waitOpen(link, 10 * 60 * 1000).then(() => onConnected(link, false)).catch((e) => setStatus(`${e.message}\nAsk the host for a new invite code and generate a new response.\n${FAILED_HINT}`, "error"));
+      waitOpen(link, 10 * 60 * 1000).then(() => onConnected(link, false)).catch((e) => {
+        link.close();
+        if (guestLink === link && !active) setStatus(`${e.message}\nAsk the host for a new invite code and generate a new response.\n${FAILED_HINT}`, "error");
+      });
     } catch (e) {
       setStatus("Invalid invite code: " + e.message, "error");
     }
@@ -946,7 +1040,7 @@ export function showOnline(app, { join = null, tab = null } = {}) {
         }
       }).catch(() => {});
       clear(rankBody).append(
-        h("p.muted.small", "Ranked Duels are signed by both players and published on public Nostr relays; every client checks the signatures and computes the same ranking. Start: 1500, K = 32; at most 5 Duels a day against the same opponent count. Leaving a ranked Duel (Leave, Surrender, closing the tab or the connection) counts as a loss; if both players claim the other left, both lose."),
+        h("p.muted.small", "Ranked Duels are signed by both players and published on public Nostr relays; every client checks the signatures and computes the same ranking. Start: 1500, K = 32; the first 5 Duels against the same opponent count in full, then each one counts half of the one before (it goes back up as you both play other opponents). Leaving a ranked Duel (Leave, Surrender, closing the tab or the connection) counts as a loss. If a player disappears without signing, they lose points but the one who reports it gains none; if both report the other, both lose."),
         h("div.rank-me", h("b", mine ? `Your rating: ${mine.rating}` : `Your rating: ${START_RATING} (no ranked Duels yet)`), mine ? h("span.muted", ` · ${mine.wins}W ${mine.losses}L ${mine.draws}D`) : null, h("span.muted.small", ` · key ${shortKey(me)}`)),
         players.length
           ? h("table.rank-table",
@@ -971,7 +1065,7 @@ export function showOnline(app, { join = null, tab = null } = {}) {
   const rulesNow = () => {
     const o = opts.read();
     // Banlist personalizzata: nella coda conta anche il contenuto (due liste con lo stesso nome possono differire).
-    return { mode: o.mode, banlist: o.customBanlist ? `${o.banlist} #${banlistHash(o.customBanlist)}` : o.banlist || "", timer: o.timer, bestOf: o.bestOf, lp: o.lp, hand: o.hand, draw: o.draw, unofficial: o.allowUnofficial, ranked: !!settings.ranked, ...(o.pointCap != null ? { pointCap: o.pointCap } : {}) };
+    return { mode: o.mode, banlist: o.customBanlist ? `${o.banlist} #${banlistHash(o.customBanlist)}` : o.banlist || "", timer: o.timer, bestOf: o.bestOf, lp: o.lp, hand: o.hand, draw: o.draw, unofficial: o.allowUnofficial, ranked: !!settings.ranked, ...(o.noLimits ? { noLimits: true } : {}), ...(o.pointCap != null ? { pointCap: o.pointCap } : {}) };
   };
   const rulesText = (r) => [
     DUEL_MODES[r.mode]?.label ?? r.mode,
@@ -980,6 +1074,7 @@ export function showOnline(app, { join = null, tab = null } = {}) {
     r.bestOf > 1 ? `best of ${r.bestOf}` : null,
     r.lp !== 8000 || r.hand !== 5 || r.draw !== 1 ? `${r.lp} LP, hand ${r.hand}, draw ${r.draw}` : null,
     r.unofficial ? "unofficial cards" : null,
+    r.noLimits ? "no Deck building limits" : null,
     r.ranked ? "Ranked" : null,
   ].filter(Boolean).join(" · ");
   const drawMmButton = () => {
@@ -1007,6 +1102,7 @@ export function showOnline(app, { join = null, tab = null } = {}) {
   };
   const openMmScene = async (rules) => {
     const { openMatchScene } = await import("./mm-scene.js");
+    if (gone || active) return; // pagina lasciata o partita già cominciata durante il caricamento
     mmScene = openMatchScene({ name: settings.name, rules: rulesText(rules), onCancel: cancelFromScene });
     const relays = () => mmScene?.relays(relayStatus());
     relays();
@@ -1019,8 +1115,21 @@ export function showOnline(app, { join = null, tab = null } = {}) {
     drawMmButton();
     if (why) mmStatus.textContent = why;
   };
+  let starting = false; // clic ripetuto mentre si entra nella coda: partirebbe una seconda ricerca
   mmBtn.addEventListener("click", async () => {
     if (search) return stopSearch("Search stopped.");
+    if (starting) return;
+    starting = true;
+    try {
+      await startSearch();
+    } catch (e) {
+      console.error(e);
+      stopSearch(`Search not started: ${e.message}`);
+    } finally {
+      starting = false;
+    }
+  });
+  const startSearch = async () => {
     const o = opts.read();
     if (!checkDeck(getDeck(), o)) return;
     withdrawInvite();
@@ -1028,6 +1137,7 @@ export function showOnline(app, { join = null, tab = null } = {}) {
     const rules = rulesNow();
     mmStatus.textContent = "Joining the queue…";
     await openMmScene(rules);
+    if (!mmScene) return;
     let lastRelay = null;
     const s = await findMatch({
       rules,
@@ -1045,7 +1155,7 @@ export function showOnline(app, { join = null, tab = null } = {}) {
       createRoom: async () => {
         opts.set(rules);
         const code = await viaServer(null, { forceNostr: true, quiet: true });
-        if (!code) throw new Error("invalid Deck");
+        if (!code) throw new Error("the Room was cancelled or your Deck is invalid");
         return code;
       },
       onMatch: ({ room, host, opponent }) => {
@@ -1067,7 +1177,7 @@ export function showOnline(app, { join = null, tab = null } = {}) {
     drawMmButton();
     // Annullato mentre si entrava nella coda.
     if (!mmScene) stopSearch("Search stopped.");
-  });
+  };
   const drawQueues = async (list) => {
     if (!mmBody.isConnected) return;
     const mine = await queueOf(rulesNow(), db.manifest?.version ?? "?");
@@ -1127,10 +1237,10 @@ export function showOnline(app, { join = null, tab = null } = {}) {
     withdrawInvite();
     setStatus(`Creating a Room for ${f.name}…`);
     const code = await viaServer(null, { forceNostr: true, quiet: true });
-    if (!code) return;
+    if (!code || gone) return;
     const rules = {
       mode: DUEL_MODES[o.mode]?.label ?? o.mode,
-      banlist: o.banlist ? (o.pointCap != null ? `${o.banlist} (${o.pointCap} points)` : o.banlist) : "No banlist",
+      banlist: o.banlist ? (o.pointCap != null ? `${o.banlist} (${o.pointCap} points)` : o.banlist) : o.noLimits ? "No Deck building limits" : "No banlist",
       timer: TIMER_PRESETS[o.timer]?.label ?? "No timer",
       bestOf: o.bestOf,
       ranked: !!settings.ranked,
@@ -1338,6 +1448,8 @@ export function showOnline(app, { join = null, tab = null } = {}) {
     )
   );
   app.onLeave = () => {
+    gone = true;
+    for (const l of [active, hostLink, guestLink]) l?.close();
     stopSearch();
     stopSeeks?.();
     withdrawInvite();

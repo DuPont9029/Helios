@@ -18,10 +18,12 @@ const q = (code) => (code ? `"${cardName(code)}"` : "a card");
 const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 export class ChainContext {
-  /** @param who (player) -> nome da mostrare; @param codeAt (player, location, sequence) -> codice della carta o 0 */
-  constructor(who, codeAt) {
+  /** @param who (player) -> nome da mostrare; @param codeAt (player, location, sequence) -> codice della carta o 0 (anche se è coperta)
+   *  @param canSee (player, location, position) -> chi guarda può vedere quella carta */
+  constructor(who, codeAt, canSee = () => true) {
     this.who = who;
     this.codeAt = codeAt;
+    this.canSee = canSee;
     this.reset();
   }
 
@@ -42,7 +44,7 @@ export class ChainContext {
       case MSG.CHAINING: this.chain.push({ code: m.code, player: m.controller, link: m.chain_size }); break;
       case MSG.CHAIN_END: this.chain = []; break;
       case MSG.SUMMONING: this.summon = { kind: "Normal Summon", code: m.code, player: m.controller }; break;
-      case MSG.SPSUMMONING: this.summon = { kind: "Special Summon", code: m.code, player: m.controller }; break;
+      case MSG.SPSUMMONING: this.summon = { kind: "Special Summon", code: this.canSee(m.controller, m.location, m.position ?? 0) ? m.code : 0, player: m.controller }; break;
       case MSG.FLIPSUMMONING: this.summon = { kind: "Flip Summon", code: m.code, player: m.controller }; break;
       case MSG.ATTACK: {
         const a = m.card;
@@ -50,14 +52,21 @@ export class ChainContext {
         this.attack = {
           code: this.codeAt(a.controller, a.location, a.sequence),
           player: a.controller,
-          target: t && t.location ? this.codeAt(t.controller, t.location, t.sequence) : null,
+          // bersaglio coperto dell'avversario: codice 0, ma non è un attacco diretto
+          target: t && t.location ? { code: this.codeAt(t.controller, t.location, t.sequence) } : null,
         };
         break;
       }
       case MSG.DRAW: this.draw = { player: m.player, count: m.drawn.length }; break;
-      case MSG.MOVE: if (m.from.location !== m.to.location) this.moved = { code: m.card, from: m.from, to: m.to }; break;
+      case MSG.MOVE: if (m.from.location !== m.to.location) this.moved = { code: this.seesMove(m) ? m.card : 0, from: m.from, to: m.to }; break;
       case MSG.DAMAGE: this.damage = { player: m.player, amount: m.amount }; break;
     }
+  }
+
+  /** Carta spostata: si vede dove arriva (GY, banditi) o, se torna nell'Extra Deck, da dove parte. */
+  seesMove({ from, to }) {
+    const c = to.location === LOC.EXTRA ? from : to;
+    return this.canSee(c.controller, c.location, c.position ?? 0);
   }
 
   /** { title, detail } per la finestra della catena. */
@@ -79,7 +88,7 @@ export class ChainContext {
     if (has(T.DAMAGE_CAL)) return respond("Damage calculation", "Damage calculation is about to happen.");
     if (has(T.DAMAGE_STEP)) return respond("Damage Step", "The Damage Step has started.");
     if (has(T.ATTACK) && a) {
-      const what = a.target ? `an attack on ${q(a.target)}` : "a direct attack";
+      const what = a.target ? `an attack on ${a.target.code ? q(a.target.code) : "a face-down monster"}` : "a direct attack";
       return respond(`Attack of ${q(a.code)}`, `${this.who(a.player)}'s ${q(a.code)} declared ${what}.`);
     }
     if (has(T.SUMMON | T.SPSUMMON | T.FLIPSUMMON) && s) return respond(`${s.kind} of ${q(s.code)}`, `${this.who(s.player)} ${s.kind === "Normal Summon" ? "Normal Summoned" : s.kind === "Flip Summon" ? "Flip Summoned" : "Special Summoned"} ${q(s.code)}.`);
@@ -96,7 +105,7 @@ export class ChainContext {
       [T.DESTROY, "destroyed", []],
     ]) {
       if (!has(flag)) continue;
-      const named = mv && locs.includes(mv.to.location) && mv.to.location !== LOC.HAND && mv.to.location !== LOC.DECK ? q(mv.code) : "A card";
+      const named = mv && locs.includes(mv.to.location) && mv.to.location !== LOC.HAND && mv.to.location !== LOC.DECK && mv.code ? q(mv.code) : "A card";
       return respond(`Card ${where}`, `${named} was ${where}.`);
     }
     if (has(T.DAMAGE) && this.damage) return respond("Damage", `${this.who(this.damage.player)} took ${this.damage.amount} damage.`);

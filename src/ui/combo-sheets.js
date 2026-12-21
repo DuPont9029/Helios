@@ -272,8 +272,7 @@ async function importSheet(ctx) {
   });
   const s = { id: uid(), name: data.name, notes: data.notes, combos: ids, sample: data.sample };
   ctx.store.sheets.push(s);
-  ctx.save();
-  toast(`Spreadsheet imported: "${s.name}" (${plural(ids.length, "combo")})`);
+  if (ctx.save()) toast(`Spreadsheet imported: "${s.name}" (${plural(ids.length, "combo")})`);
   return s;
 }
 
@@ -339,7 +338,7 @@ function renderSheet(panel, ctx, sheet, go) {
     });
   const setSample = (s) => {
     sheet.sample = s ? { main: sortDeckPart(s.main), extra: sortDeckPart(s.extra), side: sortDeckPart(s.side ?? []) } : null;
-    ctx.save();
+    return ctx.save();
   };
 
   // append del DOM: le sezioni fatte di più elementi (array) si appiattiscono.
@@ -361,6 +360,7 @@ function renderSheet(panel, ctx, sheet, go) {
         onclick: () => ctx.importCombo().then((v) => {
           if (!v) return;
           const c = ctx.put(v);
+          if (!c) return;
           sheet.combos.push(c.id);
           ctx.save();
         }),
@@ -397,8 +397,7 @@ function renderSheet(panel, ctx, sheet, go) {
           const cur = tally([...s.main, ...s.extra]);
           for (const [code, n] of tally(need.main)) for (let i = cur.get(code) ?? 0; i < n; i++) s.main.push(code);
           for (const [code, n] of tally(need.extra)) for (let i = cur.get(code) ?? 0; i < n; i++) s.extra.push(code);
-          setSample(s);
-          toast(`Added ${plural(missing, "card")} to the sample decklist`);
+          if (setSample(s)) toast(`Added ${plural(missing, "card")} to the sample decklist`);
         },
       }, icon("playlist_add_check"), " Add the missing cards"),
       h("button.btn", {
@@ -406,7 +405,7 @@ function renderSheet(panel, ctx, sheet, go) {
         disabled: !sheet.sample,
         onclick: () => {
           const d = { ...emptyDeck(sheet.name), main: [...sheet.sample.main], extra: [...sheet.sample.extra], side: [...sheet.sample.side] };
-          saveDecks([...loadDecks(), d]);
+          if (!saveDecks([...loadDecks(), d])) return;
           ctx.decks.push(d);
           toast(`Deck saved: "${d.name}"`);
         },

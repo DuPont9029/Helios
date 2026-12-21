@@ -18,13 +18,14 @@ import { schedulePublish, forgetPlayedDecks, MAX_AVATAR, MAX_DECKS, cardDecks, p
 import { loadDecks } from "../deck/deck.js";
 import { cardFace } from "./card.js";
 import { openDeckBoxChooser } from "./editor.js";
-import { identity, importIdentity, profileKind, npubOf, nsec, passwordBackup, shortKey } from "../net/identity.js";
+import { identity, identitySaved, importIdentity, profileKind, npubOf, nsec, passwordBackup, shortKey } from "../net/identity.js";
 import { copyText } from "../net/clipboard.js";
 import { statusChanged } from "../net/social.js";
 import { eloRelays } from "../net/elo.js";
 import { uploadHistory, rememberUpload, forgetUpload } from "../data/uploads.js";
 import { fieldList, fieldsBase, fieldFiles, isZip, storedSize, forgetZips, useZipFile, BUILD_FIELDS_URL, BUILTIN_FIELDS } from "../data/fields3d.js";
 import { COACHING, CARD_TOOLS } from "../data/features.js";
+import { QUALITY } from "../field3d/quality.js";
 import { watchUnlock } from "../prize/unlock.js";
 import { prizeSettingsBox, setupArbiterInvites } from "../prize/ui.js";
 
@@ -199,22 +200,24 @@ function deckPicker(redraw) {
   const box = h("label.field", h("span", `Decks on my card (up to ${MAX_DECKS})`));
   const candidates = [];
   const seen = new Set();
+  // stesso nome e stesse carte (in qualunque ordine)
+  const same = (d) => JSON.stringify([String(d.name).slice(0, 40).trim(), ...["main", "extra", "side"].map((k) => [...(d[k] ?? [])].sort((a, b) => a - b))]);
   // prima quelli già sulla scheda (anche se il mazzo nel deck builder è stato rinominato o cancellato: si possono togliere)
-  for (const d of [...cardDecks(), ...playedDecks(), ...loadDecks()]) {
-    const key = `${d.name}|${d.main.length}|${(d.extra ?? []).length}`;
-    if (!d.main?.length || seen.has(key)) continue;
-    seen.add(key);
-    candidates.push({ id: d.id, name: String(d.name).slice(0, 40), main: [...d.main], extra: [...(d.extra ?? [])], side: [...(d.side ?? [])], cover: d.cover ?? null, boxColor: d.boxColor, online: !!d.games });
-  }
   const current = cardDecks();
-  const same = (a, b) => a.name === b.name && a.main.length === b.main.length;
+  for (const d of [...current, ...playedDecks(), ...loadDecks()]) {
+    if (!d.main?.length) continue;
+    const key = same(d);
+    if (seen.has(key)) continue; // un mazzo modificato dopo è un'altra scelta, anche con lo stesso nome
+    seen.add(key);
+    candidates.push({ id: d.id, now: current.includes(d), name: String(d.name).slice(0, 40), main: [...d.main], extra: [...(d.extra ?? [])], side: [...(d.side ?? [])], cover: d.cover ?? null, boxColor: d.boxColor, online: !!d.games });
+  }
   const coverOf = (d) => (d.cover && [...d.main, ...(d.extra ?? [])].includes(d.cover) ? d.cover : d.main[0]);
   const choose = async () => {
-    const picked = current.map((c) => candidates.findIndex((d) => same(c, d))).filter((i) => i >= 0);
+    const picked = current.map((c) => candidates.findIndex((d) => same(c) === same(d))).filter((i) => i >= 0);
     const r = await openDeckBoxChooser({
       title: "Decks on my card",
       subtitle: "Saved decks and decks played online",
-      decks: candidates.map((d) => ({ ...d, note: d.online ? "played online" : "saved" })),
+      decks: candidates.map((d) => ({ ...d, note: d.now ? "on my card now" : d.online ? "played online" : "saved" })),
       picked, max: MAX_DECKS, label: "On my card",
     });
     if (!r) return;
@@ -286,6 +289,7 @@ function profileSection(field, area) {
     const me = identity();
     clear(box).append(
       h("h3", "Profile (friends and ranking)"),
+      identitySaved() ? "" : h("p.status-box.error", "This browser is not saving your profile (storage full or blocked): the key and its wallets disappear when you reload the page. Do not send funds to them and write the seed words down now, or free some space and reopen this page."),
       h("p.muted.small", "Your player key identifies you to your friends and in the ELO ranking, with no account. It lives only in this browser: back it up to keep your rating, your friends and your custom cards on another browser. Whoever has it can play as you."),
       h("div.row", h("span", "Friend code "), h("code.mono", { title: npubOf(me.pk) }, shortKey(npubOf(me.pk))),
         h("button.btn.small", { onclick: () => copyText(npubOf(me.pk)).then((ok) => toast(ok ? "Friend code copied" : "Copy failed")) }, icon("content_copy"), " Copy")),
@@ -864,7 +868,7 @@ function field3dPicker() {
     if (!f || t !== token) return;
     const { FieldStage } = await import("../field3d/stage.js");
     if (t !== token) return;
-    stage = new FieldStage(box, { fx: settings.field3dFx });
+    stage = new FieldStage(box, { fx: settings.field3dFx, quality: settings.graphics });
     stage.showcase();
     box.dataset.loading = "Loading…";
     try {
@@ -913,7 +917,9 @@ function field3dPicker() {
     thumb: (v) => h("span.prev-source", v.replace(/^https?:\/\//, "").slice(0, 60)),
     onPick: (v) => { url.value = settings.fieldsUrl = v; refresh(); },
   });
-  const fx = h("label.check", h("input", { type: "checkbox", checked: settings.field3dFx, onchange: (e) => { settings.field3dFx = e.target.checked; preview(); } }), "Particles and glow (turn off on slow computers)");
+  const fx = h("label.check", h("input", { type: "checkbox", checked: settings.field3dFx, onchange: (e) => { settings.field3dFx = e.target.checked; preview(); } }), "Particles and glow");
+  const graphics = h("select.select", { onchange: () => { settings.graphics = graphics.value; preview(); } }, ...Object.entries(QUALITY).map(([value, label]) => h("option", { value }, label)));
+  graphics.value = Object.hasOwn(QUALITY, settings.graphics) ? settings.graphics : "auto";
   const tilt = h("label.check", h("input", { type: "checkbox", checked: settings.field3dTilt, onchange: (e) => (settings.field3dTilt = e.target.checked) }), "Tilted view in the Duel (like Master Duel) instead of from above");
   refresh();
   return h(
@@ -928,6 +934,7 @@ function field3dPicker() {
     prev,
     h("label.field", h("span", "3D field"), select, status),
     box,
+    h("label.field", h("span", "Graphics quality"), graphics, h("small.muted", "Automatic lowers resolution and effects only when the Duel does not run smoothly on this device.")),
     fx,
     tilt
   );
@@ -1017,7 +1024,7 @@ export function showSettings(app) {
           h("h3", "Data"),
           h("p.muted", `Cards: ${db.cards.size} · Banlists: ${db.banlists.length} · Data version: ${db.manifest?.version}`),
           h("p.muted.small", `Built ${new Date(db.manifest?.built).toLocaleString("en-US")} from ProjectIgnis (CardScripts, BabelCDB, LFLists). Update with "npm run data".`),
-          h("button.btn.danger", { onclick: async () => { if (await confirmModal("Reset Settings?", "Decks and data are not affected.", "Reset", "Cancel", { danger: true })) { resetSettings(); toast("Settings reset"); showSettings(app); } } }, "Reset Settings")
+          h("button.btn.danger", { onclick: async () => { if (await confirmModal("Reset Settings?", "Every setting goes back to its default. Your Decks, bookmarks, saved presets, profile and custom images are not affected.", "Reset", "Cancel", { danger: true })) { resetSettings(); toast("Settings reset"); showSettings(app); } } }, "Reset Settings")
         )
       )
     )

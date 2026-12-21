@@ -195,6 +195,14 @@ function runsSection(app) {
       ],
     }).result;
     if (!choice) return;
+    if (choice === "local") {
+      // Il backup diventa l'unica copia: si rifà adesso e si cancella solo se un relay l'ha davvero.
+      toast("Checking the backup on the Nostr relays…");
+      const { backupRun } = await import("../net/tournament-store.js");
+      const kept = await backupRun(loadRuns().find((x) => x.id === r.id) ?? r).catch(() => null);
+      if (!kept?.ok) return alertModal("Draft not deleted", "The Nostr relays did not accept the backup, so this browser may have the only copy of the draft. Try again later, or choose \"Also from Nostr\" to delete it for good.");
+      if (!kept.full && !(await confirmModal("Delete this draft?", "The backup on Nostr does not include the replays of your matches: they are too large. They will be deleted.", "Delete", "Cancel", { danger: true }))) return;
+    }
     deleteRun(r.id);
     draw();
     if (choice === "all") {
@@ -373,19 +381,28 @@ export function showDraftEditor(app, original, { isNew = false } = {}) {
     toast("Format saved");
     changed();
   }
-  async function leave() {
+  /** Prima di lasciare la pagina: Salva / Scarta / Annulla. true = si può procedere. */
+  async function confirmLeave() {
     if (dirty()) {
       const v = await openModal({
         title: "Unsaved changes",
         body: [h("p", `"${f.name}" has unsaved changes.`)],
         actions: [{ label: "Cancel", value: null }, { label: "Discard", danger: true, value: "discard" }, { label: "Save", primary: true, value: "save" }],
       }).result;
-      if (!v) return;
+      if (!v) return false;
       if (v === "save") {
-        save();
-        if (dirty()) return; // non salvato (problemi da sistemare)
+        try {
+          save();
+        } catch {
+          return false; // spazio pieno: l'avviso è già sullo schermo
+        }
+        if (dirty()) return false; // non salvato (problemi da sistemare)
       }
     }
+    return true;
+  }
+  async function leave() {
+    if (!(await confirmLeave())) return;
     window.removeEventListener("beforeunload", onUnload);
     showDraft(app);
   }
@@ -396,6 +413,7 @@ export function showDraftEditor(app, original, { isNew = false } = {}) {
   };
   window.addEventListener("beforeunload", onUnload);
   app.onLeave = () => window.removeEventListener("beforeunload", onUnload);
+  app.confirmLeave = () => !body.isConnected || confirmLeave(); // inviti e link (main.js)
 
   // ------------------------------------------------------------ schede
   const tabsEl = h("div.draft-tabs");
@@ -765,8 +783,9 @@ export function showDraftEditor(app, original, { isNew = false } = {}) {
     if (!(await savedFirst("A new version"))) return;
     const rev = f.rev ?? 1;
     if (!(await confirmModal(`Freeze v${rev}?`, `v${rev} stays as it is (with its stats); you go on editing v${rev + 1}. The players of a draft always get the version you are editing.`, `New version v${rev + 1}`, "Cancel"))) return;
-    newVersion(f);
-    storeFormat(f);
+    const next = newVersion(structuredClone(f));
+    storeFormat(next); // se non riesce (spazio pieno) si resta alla versione di prima
+    Object.assign(f, next);
     saved = JSON.stringify(f);
     toast(`v${rev} frozen: you are editing v${rev + 1}`);
     changed();

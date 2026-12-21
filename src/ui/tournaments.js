@@ -12,7 +12,7 @@ import { openDeckBoxChooser, openDeckViewer } from "./editor.js";
 import { optionsForm, playTournamentMatch } from "./play.js";
 import { MIN_PLAYERS, MAX_PLAYERS, swissRounds } from "../tour/logic.js";
 import {
-  newTourCode, cleanCode, tourKeys, deckList, deckHash, newSalt, sideErrors, loadMyTours, saveMyTour, forgetMyTour, myTour,
+  TOUR_RULES, newTourCode, cleanCode, tourKeys, deckList, deckHash, newSalt, sideErrors, loadMyTours, saveMyTour, forgetMyTour, myTour,
   publishListing, fetchListings, openTcgTour, NO_SHOW_MS, tourSeed,
 } from "../net/tcg-tour.js";
 import { publishRecord } from "../net/tournament-store.js";
@@ -213,7 +213,14 @@ export function showTournament(app, codeIn, { draw = false } = {}) {
   };
   const noName = (pk) => isPrize() && verif.get(pk) === null;
   const isHost = () => T()?.host === me;
-  const local = () => myTour(code);
+  // Il mio mazzo iscritto. Se l'ultimo scelto è arrivato quando il torneo era già partito, vale quello di prima.
+  const local = () => {
+    const l = myTour(code);
+    const reg = T()?.start ? T().regs.get(me) : null;
+    if (!l?.deck?.hash || !reg || l.deck.hash === reg.hash) return l;
+    const kept = (l.oldDecks ?? []).find((d) => d.hash === reg.hash);
+    return kept ? { ...l, deck: kept } : l;
+  };
 
   let lastSig = "";
   function render(force = false) {
@@ -234,7 +241,7 @@ export function showTournament(app, codeIn, { draw = false } = {}) {
     );
     if (hidden) return clear(body).append(h("p.muted", "This tournament is not available."));
     if (!t?.info) return clear(body).append(h("p.muted", ctl.status || (ctl.synced ? "No tournament with this code." : "Loading the tournament from the relays…")));
-    if (local()) saveMyTour({ ...local(), name: t.info.name });
+    if (myTour(code)) saveMyTour({ ...myTour(code), name: t.info.name });
     const status = ctl.status ? h("div.tour-status", icon("sync"), ctl.status) : null;
     if (isPrize()) checkNames([t.host, ...t.regs.keys(), ...t.players, ...(t.arbiters?.list.map((a) => a.pk) ?? [])]);
     const escrow = isPrize() ? escrowPanel(t, { code, me, isHost: isHost(), cancel: () => cancelPrizeTour(ctl.publish) }) : null;
@@ -288,6 +295,7 @@ export function showTournament(app, codeIn, { draw = false } = {}) {
     return out;
   }
 
+  const STARTED = ["The tournament has already started", "Registrations are closed: nobody can join or change Deck. If you were registered, your Deck is still the one of before."];
   async function register() {
     if (isPrize() && !prizeUnlocked()) return;
     if (isPrize() && !hasUsername()) return alertModal("Username needed", NEED_NAME);
@@ -311,7 +319,13 @@ export function showTournament(app, codeIn, { draw = false } = {}) {
     const hash = await deckHash(list, salt);
     // A premi, con le carte personalizzate permesse: anche l'impronta del loro contenuto (script compresi).
     const cards = isPrize() && opts.allowUnofficial ? await cardsHash(deckCustomCards(list)) : null;
-    saveMyTour({ ...(local() ?? { code, joined: Date.now() }), name: T().info.name, host: isHost(), deck: { name: d.name, list, salt } });
+    // Il torneo può essere partito mentre si sceglieva il mazzo: l'iscrizione di prima resta com'è.
+    if (T().start) return alertModal(...STARTED);
+    // I mazzi di prima restano: se lo start arriva insieme a questo cambio, vale ancora quello registrato.
+    const was = myTour(code);
+    if (was?.deck && !was.deck.hash) was.deck.hash = await deckHash(was.deck.list, was.deck.salt); // salvato da una versione vecchia
+    const oldDecks = [was?.deck, ...(was?.oldDecks ?? [])].filter((x) => x?.hash).slice(0, 5);
+    saveMyTour({ ...(was ?? { code, joined: Date.now() }), name: T().info.name, host: isHost(), oldDecks, deck: { name: d.name, list, salt, hash } });
     await ctl.publish({ type: "reg", id: "me", name: settings.name, hash, ...(cards ? { cards } : {}), ...(payout ? { payout } : {}) });
     toast(`Registered with ${d.name}`);
     if (isHost() && T().info.public) publishListing(code, listingOf(T().info, T().regs.size)).catch(() => {});
@@ -352,7 +366,10 @@ export function showTournament(app, codeIn, { draw = false } = {}) {
     const without = (noUser.length ? ` Left out without a username: ${noUser.map((r) => nameOf(r.pk)).join(", ")}.` : "") + (unpaid.length ? ` Left out without a confirmed deposit (refunded): ${unpaid.map((r) => nameOf(r.pk)).join(", ")}.` : "");
     if (!(await confirmModal("Start the tournament?", `${players.length} players, ${what}. Registrations close: nobody can join or change Deck.${without}`, "Start", "Cancel"))) return;
     const names = Object.fromEntries(players.map((r) => [r.pk, r.name]));
-    await ctl.publish({ type: "start", id: "start", players: players.map((r) => r.pk), names, seed: tourSeed(code, players.map((r) => r.pk)) });
+    // Impronte dei mazzi come sono adesso (possono essere cambiati con la finestra aperta).
+    const now = T().regs;
+    const decks = Object.fromEntries(players.map((r) => now.get(r.pk) ?? r).map((r) => [r.pk, { hash: r.hash, ...(r.cards ? { cards: r.cards } : {}) }]));
+    await ctl.publish({ type: "start", id: "start", players: players.map((r) => r.pk), names, regs: decks, rules: TOUR_RULES, seed: tourSeed(code, players.map((r) => r.pk)) });
     if (t.info.public) publishListing(code, listingOf(t.info, players.length), false).catch(() => {});
     toast("The tournament started");
   }
@@ -377,7 +394,7 @@ export function showTournament(app, codeIn, { draw = false } = {}) {
     if (tab === "round") out.push(roundView(t));
     if (tab === "standings") out.push(standingsView(t));
     if (tab === "bracket") out.push(bracketView(t));
-    if (tab === "players") out.push(h("div.tour-players", t.players.map((pk, i) => h(`div.tour-player${pk === me ? ".me" : ""}`, h("span.muted", `${i + 1}`), h("b", nameOf(pk)), ctl.online(pk) ? h("span.tour-dot.on") : h("span.tour-dot"), t.drops.has(pk) ? h("span.muted.small", `dropped after round ${t.drops.get(pk)}`) : null))));
+    if (tab === "players") out.push(h("div.tour-players", t.players.map((pk, i) => h(`div.tour-player${pk === me ? ".me" : ""}`, h("span.muted", `${i + 1}`), h("b", nameOf(pk)), ctl.online(pk) ? h("span.tour-dot.on") : h("span.tour-dot"), t.drops.has(pk) ? h("span.muted.small", t.drops.get(pk) > (st.rounds ?? 0) || !st.rounds ? "dropped" : `dropped after round ${t.drops.get(pk)}`) : null))));
     return out;
   }
 
@@ -434,21 +451,25 @@ export function showTournament(app, codeIn, { draw = false } = {}) {
   const dropButton = (t) =>
     t.state.done || t.drops.has(me) || !t.players.includes(me)
       ? null
-      : h("button.btn.ghost.danger", { onclick: () => drop(t) }, icon("exit_to_app"), " Drop");
+      : h("button.btn.ghost.danger", { onclick: () => drop() }, icon("exit_to_app"), " Drop");
 
-  async function drop(t) {
+  async function drop() {
     if (!(await confirmModal("Drop from the tournament?", "You are not paired any more. A Match you have not played yet is lost.", "Drop", "Stay", { danger: true }))) return;
-    const st = t.state;
-    // Partita in corso non giocata: persa (2-0 per l'avversario), poi il ritiro dopo questo turno.
+    // Lo stato di adesso: con la finestra aperta può essere cominciato un altro turno.
+    const t = T();
+    const st = t?.state;
+    if (!st || st.done || t.drops.has(me)) return;
+    // Il ritiro dopo questo turno, poi la partita non giocata: persa (2-0 per l'avversario). In quest'ordine: se la resa
+    // chiude il turno, il ritiro è già pubblicato prima che cominci quello nuovo.
     const all = [...(st.swissMatches ?? st.matches ?? []), ...(st.bracket ?? [])];
     const m = all.find((x) => (x.a === me || x.b === me) && x.a && x.b && !t.results.has(x.id) && (x.ready ?? x.round === st.round));
-    if (m) await ctl.publish({ type: "result", id: m.id, wins: m.a === me ? [0, 2] : [2, 0], why: "drop" });
     await ctl.publish({ type: "drop", id: "me", after: st.phase === "swiss" ? st.round : 0 });
+    if (m) await ctl.publish({ type: "result", id: m.id, vs: [m.a, m.b], wins: m.a === me ? [0, 2] : [2, 0], why: "drop" });
   }
 
   async function claimNoShow(m) {
     if (!(await confirmModal("Opponent did not show up?", `You win ${nameOf(m.a === me ? m.b : m.a)}'s Match 2-0. If they send a different result, the organizer decides.`, "Claim the win", "Cancel"))) return;
-    await ctl.publish({ type: "result", id: m.id, wins: m.a === me ? [2, 0] : [0, 2], why: "noshow" });
+    await ctl.publish({ type: "result", id: m.id, vs: [m.a, m.b], wins: m.a === me ? [2, 0] : [0, 2], why: "noshow" });
   }
 
   function disputesPanel(t) {
@@ -467,7 +488,7 @@ export function showTournament(app, codeIn, { draw = false } = {}) {
       )
     );
   }
-  const decide = (m, wins) => ctl.publish({ type: "decide", id: m.id, wins });
+  const decide = (m, wins) => ctl.publish({ type: "decide", id: m.id, vs: [m.a, m.b], wins });
 
   // ------------------------------------------------ viste
   function resultText(t, m) {
@@ -558,13 +579,18 @@ export function showTournament(app, codeIn, { draw = false } = {}) {
         deck: { name: deck.name, main: [...deck.list.main], extra: [...deck.list.extra], side: [...deck.list.side] },
         bestOf: opts.bestOf,
         options: { ...opts },
-        timeUp: t.info.roundTime && m.stage === "swiss" ? () => Date.now() > readyAt + t.info.roundTime * 60000 : null,
+        timeUp: t.info.roundTime && m.stage === "swiss" ? (early = 0) => Date.now() + early > readyAt + t.info.roundTime * 60000 : null,
         extraHello: { tour: { list: deck.list, salt: deck.salt } },
         checkHello: (hello, options) => checkOpponent(t, pk, hello, options),
-        onDone: (result) => {
+        // Il Side Deck si controlla prima di Ready con la stessa regola dell'avversario.
+        checkSide: (d) => sideErrors(d, deckList(deck.list)),
+        // Duello singolo in pareggio: vale nei turni svizzeri; nel tabellone si rigioca.
+        draws: m.stage === "swiss",
+        onDone: (result, { drawn = false } = {}) => {
+          if (drawn) toast("The Duel was a draw: play the Match again");
           if (result) {
             const wins = m.a === me ? result.wins : [result.wins[1], result.wins[0]];
-            ctl.publish({ type: "result", id: m.id, wins }).catch(() => toast("The result could not reach the relays: it will be sent again", { kind: "error" }));
+            ctl.publish({ type: "result", id: m.id, vs: [m.a, m.b], wins }).catch(() => toast("The result could not reach the relays: it will be sent again", { kind: "error" }));
             toast(result.wins[0] === result.wins[1] ? `Draw ${result.wins[0]}–${result.wins[1]}` : result.won ? `Match won ${result.wins[0]}–${result.wins[1]}` : `Match lost ${result.wins[0]}–${result.wins[1]}`);
           }
           resolve();

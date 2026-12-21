@@ -247,7 +247,11 @@
 @media (max-width: 900px) {
   .dt-main { grid-template-columns: 1fr; }
   .page.draft-table { height: auto; overflow: auto; }
-  .dt-items { grid-template-rows: none; }
+  .dt-items { grid-template-rows: none; grid-auto-rows: 220px; }
+  /* la pagina scorre: pacchetto, binder e dettagli hanno la loro altezza (se no si schiacciano a zero) */
+  .dt-main, .dt-pack, .dt-items { flex: none; }
+  .dt-side { min-height: calc(var(--vh) * 60); }
+  .dt-detail { flex: none; height: calc(var(--vh) * 70); }
 }
 
 /* deck builder sulla collezione: copie libere di ogni carta */

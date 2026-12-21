@@ -18,7 +18,7 @@ import { bip39Seed, moneroWallet } from "../net/wallets.js";
 import { placements } from "../tour/logic.js";
 import { settings } from "../data/settings.js";
 import { prizeUnlocked } from "./unlock.js";
-import { myDuties } from "./duty.js";
+import { myDuties, payDuties } from "./duty.js";
 import { EscrowEngine, buildView } from "./escrow.js";
 import { pickNode } from "./xmr-nodes.js";
 import { prizeOf, PRIZE_NET } from "./ui.js";
@@ -77,6 +77,8 @@ const backend = {
 
 // ---------------------------------------------------------------- record dei depositi
 
+// p è il giocatore del deposito, o ARBITERS per i record degli arbitri (indirizzo per la fee, "esc-me").
+const ARBITERS = "arbiters";
 const tagOf = (keys, p) => `helios-esc-${keys.topic}-${String(p).slice(0, 16)}`;
 const outbox = new Map(); // d → evento (si ripubblica finché la pagina è aperta)
 
@@ -94,14 +96,14 @@ function openEsc(keys, ev) {
   if (!ev || ev.kind !== KIND || !verifyEvent(ev)) return null;
   try {
     const rec = JSON.parse(nip44.v2.decrypt(ev.content, keys.key));
-    return rec && typeof rec.type === "string" && rec.type.startsWith("esc") ? { ...rec, pk: ev.pubkey, created: ev.created_at } : null;
+    return rec && typeof rec.type === "string" && rec.type.startsWith("esc") ? { ...rec, pk: ev.pubkey, created: ev.created_at, eid: ev.id } : null;
   } catch {
     return null;
   }
 }
 
 async function fetchEsc(keys, players) {
-  const tags = [...new Set(players.map((p) => tagOf(keys, p)))];
+  const tags = [...new Set([ARBITERS, ...players].map((p) => tagOf(keys, p)))];
   const evs = [];
   for (let i = 0; i < tags.length; i += 8) {
     const got = await pool().querySync(eloRelays(), { kinds: [KIND], "#t": tags.slice(i, i + 8), limit: 1000 }, { maxWait: 7000 }).catch(() => []);
@@ -151,15 +153,25 @@ async function tourOnce(code) {
   const esc = await fetchEsc(keys, regPks);
   const records = [...recs, ...esc];
   const pub = (rec) => publishEsc(keys, rec);
-  // Arbitro: l'indirizzo per la sua parte della fee.
-  const mine = defaultPayout();
-  if (arbs.includes(me) && mine && !esc.some((r) => r.type === "esc-me" && r.pk === me && r.address === mine)) await pub({ type: "esc-me", id: "me", p: "arbiters", address: mine });
+  // Arbitro: l'indirizzo per la sua parte della fee. A torneo finito non si cambia più (gli arbitri che firmano devono
+  // calcolare tutti gli stessi pagamenti).
+  if (arbs.includes(me)) {
+    const mine = defaultPayout();
+    const sent = esc.find((r) => r.type === "esc-me" && r.pk === me);
+    if (!mine && !sent) console.warn("escrow: no Monero address for your arbiter fee: set it in the settings, or the prizes cannot be paid");
+    if (mine && (!sent || (!t.state?.done && sent.address !== mine))) {
+      const own = openEsc(keys, await pub({ type: "esc-me", id: "me", p: ARBITERS, address: mine }));
+      if (own) records.push(own);
+    }
+    // Annullamento visto prima della fine (vedi escrow.js): lo si firma una volta sola, la data conta.
+    if (t.cancel && !t.state?.done && t.cancel.pk !== me && !recs.some((r) => r.type === "cancel-ack" && r.pk === me)) await publishRecord(keys, { type: "cancel-ack", id: "ack", of: t.cancel.pk });
+  }
   const view = buildView({ code, tour: t, records, prize, places: t.state?.done ? placements(t.state) : [] });
   // Troppi arbitri spariti: l'organizzatore o un arbitro rimasto annulla il torneo (rimborsi).
   if (view.arbitersShort && !view.cancelled && (me === host || arbs.includes(me))) await publishRecord(keys, { type: "cancel", id: "cancel", why: "arbiters" });
   engine ??= new EscrowEngine({ me, backend, publish: pub, box, unbox, log: (...a) => console.warn(...a) });
   await engine.step(view);
-  const settled = view.escrowPlayers.length > 0 && view.escrowPlayers.every((p) => records.some((r) => r.type === "esc-done" && r.p === p));
+  const settled = view.escrowPlayers.length > 0 && view.escrowPlayers.every((p) => view.closed(p));
   if (settled) localStorage.setItem(SETTLED, JSON.stringify([...loadJson(SETTLED, []), code].slice(-200)));
   views.set(code, { view, status: engine.status, at: Date.now() });
   // Ripubblica i miei record (relay che non rispondevano).
@@ -172,7 +184,7 @@ async function round() {
   running = true;
   try {
     const settled = new Set(loadJson(SETTLED, []));
-    const codes = [...new Set([...loadMyTours().map((t) => t.code), ...myDuties()])].filter((c) => !settled.has(c));
+    const codes = [...new Set([...loadMyTours().map((t) => t.code), ...myDuties(), ...payDuties()])].filter((c) => !settled.has(c));
     for (const code of codes) await tourOnce(code).catch((e) => console.warn("escrow", code, e?.message ?? e));
   } finally {
     running = false;

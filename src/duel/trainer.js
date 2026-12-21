@@ -6,7 +6,7 @@ import { h, clear } from "../ui/dom.js";
 import { miniCards } from "../ui/card.js";
 import { cardName, descString, getCard, isExtraDeckCard } from "../data/db.js";
 import { sortDeckPart, loadDecks } from "../deck/deck.js";
-import { mergeForSave } from "../data/sync-store.js";
+import { mergeForSave, rebaseItems, snapshotItems, storeFailed } from "../data/sync-store.js";
 import { MSG, RESP, IDLE, BATTLE, PHASE, LOC, POS } from "../core/constants.js";
 import { availableZones } from "../core/zones.js";
 
@@ -241,6 +241,8 @@ function pick(list = [], step, used = null, excluded = null) {
   if (step.desc) {
     const exact = same.find(([c]) => descOf(c) === step.desc);
     if (exact) return exact[1];
+    // L'effetto del passo ora non c'è: un altro effetto della stessa carta sarebbe un'altra mossa.
+    if (same.some(([c]) => descOf(c) != null)) return -1;
   }
   // Passo senza l'effetto indicato (combo registrate prima): tra gli effetti della carta, uno non ancora usato
   // nella combo (di solito ogni effetto si usa una volta per turno).
@@ -287,6 +289,18 @@ const sameAction = (act, want) =>
     ? NO_CARD.has(want.kind) || (act.code === want.code && (!want.desc || !act.desc || act.desc === want.desc) && (!want.way || !act.way || act.way === want.way))
     : act.kind === "pendulum" && want.kind === "spsummon");
 
+/**
+ * Il messaggio del core ({ code, description }) indica un effetto della carta diverso da quello del passo? Nelle
+ * richieste "attivare l'effetto?" la descrizione può essere una frase generica, che non dice quale effetto è.
+ */
+const isOtherEffect = (m, step) =>
+  !!step.desc && m.description != null && String(m.description) !== step.desc && (m.type !== MSG.SELECT_EFFECTYN || Number(BigInt(m.description) >> 20n) === m.code);
+/** "Attivare l'effetto?" riguarda proprio il passo? */
+const asksStep = (prompt, step) => step.kind === "activate" && step.code === prompt.code && !isOtherEffect(prompt, step);
+
+/** Catena obbligatoria in cui il passo atteso non è tra le scelte: si attiva quello che c'è, non è un errore. */
+const forcedOther = (prompt, step) => prompt.type === MSG.SELECT_CHAIN && !!prompt.forced && !!step && !stepResponse(step, prompt);
+
 /** Copia di un passo senza dettagli e note vuoti (per salvare e condividere). */
 export const cleanStep = (s) => ({
   kind: s.kind,
@@ -294,7 +308,7 @@ export const cleanStep = (s) => ({
   ...(typeof s.desc === "string" && /^\d{1,20}$/.test(s.desc) ? { desc: s.desc } : {}),
   ...(Number.isInteger(s.way) && s.way > 0 && s.way < 10 ? { way: s.way } : {}),
   ...(s.details?.length ? { details: s.details.map((d) => ({ ...d })) } : {}),
-  ...(s.note?.trim() ? { note: s.note.trim().slice(0, 300) } : {}),
+  ...(typeof s.note === "string" && s.note.trim() ? { note: s.note.trim().slice(0, 300) } : {}),
 });
 
 // ------------------------------------------------------------- allenamento
@@ -490,6 +504,8 @@ export class ComboTrainer {
       // Passare in catena non è mai bloccato: la carta del passo si può attivare anche in un momento successivo.
       if (!act) return null;
       if (sameAction(act, want)) return null;
+      // Catena obbligatoria senza il passo della combo: non si può fare altro (rifiutarla la richiedeva all'infinito).
+      if (forcedOther(prompt, want)) return null;
       // Attivazioni in catena dentro il passo in corso (es. l'effetto innescato dalla summon): permesse.
       if (prompt.type === MSG.SELECT_CHAIN && this.expectedDetail()) return null;
       return `Strict mode: you must ${stepText(want)}.`;
@@ -508,7 +524,7 @@ export class ComboTrainer {
     // è l'azione del passo, che da qui segue le sue scelte precise (prima restavano all'IA o al caso).
     if (prompt.type === MSG.SELECT_EFFECTYN && response?.yes && this.expectedDetail()?.t !== "yesno") {
       const want = !this.interrupted && this.combo.steps[this.next];
-      if (want?.kind === "activate" && want.code === prompt.code) {
+      if (want && asksStep(prompt, want)) {
         this.chosen = want.code;
         this.chosenMark = mark;
         this.active = want.details?.length ? { step: this.next, pos: 0 } : null;
@@ -526,7 +542,8 @@ export class ComboTrainer {
       const match = sameAction(act, want);
       // Un'attivazione in catena che non è il passo successivo (es. l'effetto innescato dalla summon)
       // fa parte del passo in corso: le sue scelte restano quelle attese.
-      if (!match && prompt.type === MSG.SELECT_CHAIN && this.active) return;
+      // Lo stesso per un effetto obbligatorio che non è il passo: non l'ha scelto il giocatore.
+      if (!match && ((prompt.type === MSG.SELECT_CHAIN && this.active) || (want && forcedOther(prompt, want)))) return;
       this.chosen = act.kind === "endphase" ? EP : act.code;
       this.chosenMark = mark; // stato di prima dell'azione: in caso di errore si torna qui
       this.pendulum = act.kind === "pendulum";
@@ -614,7 +631,8 @@ export class ComboTrainer {
       }
       if (this.interrupted || this.done) continue;
       const want = this.combo.steps[this.next];
-      if (want.kind === kind && (NO_CARD.has(kind) || want.code === m.code)) {
+      const other = kind === "activate" && isOtherEffect(m, want); // stessa carta, ma un altro effetto
+      if (want.kind === kind && (NO_CARD.has(kind) || want.code === m.code) && !other) {
         if (this.chosen === PEND) this.chosen = 0; // le altre summon della Pendulum Summon non sono passi
         this.stepMarks[this.next] = this.chosenMark;
         this.next++;
@@ -635,8 +653,9 @@ export class ComboTrainer {
         this.active = null;
         const prev = this.next > 0 ? this.stepMarks[this.next - 1] : null;
         this.backTarget = prev ? { mark: prev, next: this.next - 1 } : this.chosenMark ? { mark: this.chosenMark, next: this.next } : this.backTarget;
-        this.notify(`✗ Wrong step: you did ${stepText({ kind, code: m.code })}. Expected: ${stepText(want)}. Press "Back" to go back, or restart from the beginning.`, "error");
-        this.caption?.(`✗ ${stepText({ kind, code: m.code })}`, "wrong");
+        const did = stepText({ kind, code: m.code, ...(other ? { desc: String(m.description) } : {}) });
+        this.notify(`✗ Wrong step: you did ${did}. Expected: ${stepText(want)}. Press "Back" to go back, or restart from the beginning.`, "error");
+        this.caption?.(`✗ ${did}`, "wrong");
         this.chosenMark = null;
         this.render();
       }
@@ -673,12 +692,18 @@ export class ComboTrainer {
   phaseRespond(prompt) { return phaseResponse(this.combo, prompt, this.me); }
 
   autoRespond(prompt) {
-    if (!this.autoplay || this.interrupted || prompt.player !== this.me) return undefined;
+    if (!this.autoplay || prompt.player !== this.me) return undefined;
+    // Interrotti da una hand trap: da qui si gioca a mano, quindi il duello deve tornare ad accettare i clic.
+    if (this.interrupted) {
+      this.stopAuto();
+      this.notify(`Auto-play stopped: interrupted by "${cardName(this.interrupted.code)}". Continue yourself.`, "error");
+      return undefined;
+    }
     const want = this.expectedDetail();
     if (want && detailKind(prompt.type) === want.t) return detailResponse(want, prompt, this.me) ?? this.autoDeadEnd(want);
     // Effetto innescato che è il passo successivo: si attiva.
     const step = !this.done && this.combo.steps[this.next];
-    if (prompt.type === MSG.SELECT_EFFECTYN && step?.kind === "activate" && step.code === prompt.code) return { type: RESP.SELECT_EFFECTYN, yes: true };
+    if (prompt.type === MSG.SELECT_EFFECTYN && step?.kind === "activate" && step.code === prompt.code) return { type: RESP.SELECT_EFFECTYN, yes: asksStep(prompt, step) };
     if (ACTION_PROMPTS.has(prompt.type)) {
       // Passo fatto ma con scelte ancora da fare (es. l'attivazione che si risolve dopo la catena):
       // si passa in catena e si aspettano le scelte.
@@ -695,8 +720,10 @@ export class ComboTrainer {
         this.autoTry = { step: this.next };
         return r;
       }
+      // Effetto obbligatorio che non è il passo: si attiva quello che c'è e la combo continua.
+      if (prompt.type === MSG.SELECT_CHAIN && prompt.forced) return null;
       // In catena e nelle finestre di battaglia si passa finché non si può fare il passo.
-      if (prompt.type === MSG.SELECT_CHAIN && !prompt.forced) return { type: RESP.SELECT_CHAIN, index: null };
+      if (prompt.type === MSG.SELECT_CHAIN) return { type: RESP.SELECT_CHAIN, index: null };
       if (prompt.type === MSG.SELECT_BATTLECMD && prompt.to_m2) return { type: RESP.SELECT_BATTLECMD, action: BATTLE.TO_M2, index: 0 };
       this.stopAuto();
       this.notify(`Auto-play stopped: "${stepText(this.combo.steps[this.next])}" is not possible now. Continue yourself.`, "error");
@@ -834,10 +861,15 @@ export class ComboRecorder {
       this.render();
       return;
     }
-    // Carta tolta dalla selezione subito dopo averla scelta: la scelta non si registra.
+    // Carta tolta dalla selezione: la sua scelta non si registra, anche se dopo se ne sono scelte altre (e toglierla
+    // non è una scelta in più). Si cerca solo tra le scelte di questa selezione, le ultime in fondo.
     const removed = unselectedCode(prompt, response);
-    if (removed && last?.t === "pick" && last.code === removed) {
-      this.pending.pop();
+    if (removed) {
+      for (let i = this.pending.length - 1; i >= 0 && this.pending[i].t === "pick" && this.pending[i].code; i--) {
+        if (this.pending[i].code !== removed) continue;
+        this.pending.splice(i, 1);
+        break;
+      }
       this.render();
       return;
     }
@@ -896,7 +928,27 @@ export function comboToCode(c) {
   return SHARE_PREFIX + toBase64(new TextEncoder().encode(JSON.stringify(comboData(c))));
 }
 
-const DETAIL_TYPES = new Set(["cards", "pick", "zone", "pos", "yesno", "option"]);
+/** Scelta precisa di un passo con i campi giusti (vedi detailOf): una malformata fa fallire chi la legge. */
+function validDetail(d) {
+  const code = (x) => Number.isInteger(x) && x >= 0;
+  switch (d?.t) {
+    case "cards": return Array.isArray(d.codes) && d.codes.every(code) && (d.deck == null || (Array.isArray(d.deck) && d.deck.every(code)));
+    case "pick": return code(d.code);
+    case "zone": return Array.isArray(d.places) && d.places.every((p) => p && typeof p.loc === "string" && Number.isInteger(p.seq));
+    case "pos": return Number.isInteger(d.pos);
+    case "yesno": return typeof d.yes === "boolean" && (d.code == null || code(d.code));
+    case "option": return typeof d.desc === "string" && /^\d{0,20}$/.test(d.desc);
+  }
+  return false;
+}
+/** Combo salvata prima dei controlli sui codici importati: via solo le scelte malformate (le altre restano identiche). */
+function repairCombo(c) {
+  if (!c || typeof c !== "object") return null;
+  const okDetails = (s) => s.details == null || (Array.isArray(s.details) && s.details.every(validDetail));
+  if (Array.isArray(c.steps) && c.steps.every((s) => s && okDetails(s))) return c;
+  const steps = (Array.isArray(c.steps) ? c.steps : []).filter((s) => s && typeof s === "object");
+  return { ...c, steps: steps.map((s) => (okDetails(s) ? s : { ...s, details: Array.isArray(s.details) ? s.details.filter(validDetail) : [] })) };
+}
 const ZONE_KEYS = /^(m[0-6]|s[0-4]|f)$/;
 
 /** Fase in cui inizia la combo (stato di partenza). Battle Phase e Main Phase 2 solo andando per secondi. */
@@ -940,8 +992,9 @@ export function comboFromCode(text) {
 /** Combo (senza id) dai dati condivisi, o un errore leggibile se non sono validi. */
 function comboFromData(data) {
   const nums = (a) => Array.isArray(a) && a.every((x) => Number.isInteger(x));
-  const okDetails = (d) => d == null || (Array.isArray(d) && d.every((x) => x && DETAIL_TYPES.has(x.t)));
-  const okSteps = Array.isArray(data.steps) && data.steps.every((s) => s && s.kind in STEP_ACTIONS && Number.isInteger(s.code) && okDetails(s.details));
+  const okDetails = (d) => d == null || (Array.isArray(d) && d.every(validDetail));
+  if (!data || typeof data !== "object") throw new Error("The combo code is not valid");
+  const okSteps = Array.isArray(data.steps) && data.steps.every((s) => s && Object.hasOwn(STEP_ACTIONS, s.kind) && Number.isInteger(s.code) && okDetails(s.details));
   const okInts = Array.isArray(data.interrupts ?? []) && (data.interrupts ?? []).every((x) => x && Number.isInteger(x.after) && Number.isInteger(x.code));
   if (!nums(data.hand) || !okSteps || !okInts) throw new Error("The combo code is not valid");
   const tags = Array.isArray(data.tags) ? data.tags.filter((x) => x && Number.isInteger(x.code) && typeof x.text === "string").map((x) => ({ code: x.code, text: x.text.slice(0, 40) })) : [];
@@ -990,11 +1043,14 @@ export function loadBoards() {
     return [];
   }
 }
+/** Restituisce false se il salvataggio non riesce (il giocatore è già avvisato, vedi storeFailed). */
 export function saveBoards(list) {
   try {
     localStorage.setItem(BOARDS_KEY, JSON.stringify(list));
-  } catch {
-    /* storage non disponibile */
+    return true;
+  } catch (e) {
+    storeFailed("board states", e);
+    return false;
   }
 }
 
@@ -1054,7 +1110,7 @@ export async function sheetFromCode(text) {
   } catch {
     throw new Error("The spreadsheet code is damaged or incomplete");
   }
-  if (!Array.isArray(data.combos)) throw new Error("The spreadsheet code is not valid");
+  if (!Array.isArray(data?.combos)) throw new Error("The spreadsheet code is not valid");
   const combos = data.combos.map((x, i) => {
     const c = comboFromData(x);
     const p = x.parent;
@@ -1096,16 +1152,18 @@ export function detailCodes(d) {
  * Carte che servono nel Main e nell'Extra Deck per fare la combo: mano e cima del Deck più le carte prese
  * dal Deck durante la combo (le scelte registrate sanno da dove viene ogni carta: ognuna è una copia in più),
  * le altre carte dei passi e delle scelte precise almeno una copia; nell'Extra Deck una per ogni Special Summon.
- * Non contano le carte dell'avversario e quelle già in gioco nello stato di partenza.
+ * Non contano le carte dell'avversario e quelle già in gioco nello stato di partenza. Una carta che hanno tutti e due
+ * è anche mia se la uso in un passo, la prendo dal Deck o sta nella decklist.
  * deck: se indicato, solo le carte che contiene (al più con le sue copie).
  */
 export function detectCards(combo, deck = null) {
   const st = combo.setup ?? {};
-  const theirs = new Set([...(combo.interrupts ?? []).map((x) => x.code), ...sideCodes(st.opp)]);
   const placed = new Set(sideCodes({ ...st.me, deckTop: [] }));
   const fromDeck = tally(combo.steps.flatMap((s) => (s.details ?? []).flatMap((d) => (d.t === "cards" ? d.deck ?? [] : d.t === "pick" && d.deck && d.code ? [d.code] : []))));
+  const mine = new Set([...combo.steps.filter((s) => !NO_CARD.has(s.kind)).map((s) => s.code), ...fromDeck.keys(), ...(deck ? [...deck.main, ...deck.extra] : [])]);
+  const theirs = new Set([...(combo.interrupts ?? []).map((x) => x.code), ...sideCodes(st.opp)].filter((code) => !mine.has(code)));
   const need = tally([...(combo.hand ?? []), ...(st.me?.deckTop ?? [])]);
-  for (const [code, n] of fromDeck) if (!theirs.has(code)) need.set(code, (need.get(code) ?? 0) + n);
+  for (const [code, n] of fromDeck) need.set(code, (need.get(code) ?? 0) + n);
   // La stessa carta scelta più volte nella stessa selezione (es. due Refrain come materiali) sono copie diverse,
   // anche nelle registrazioni che non sanno da dove venivano le carte.
   const together = new Map();
@@ -1211,6 +1269,25 @@ const KEY = "ygoweb.combos";
  * di quel mazzo.
  */
 export function loadComboStore() {
+  const store = readComboStore();
+  bases.set(store, { combos: snapshotItems(store.combos), sheets: snapshotItems(store.sheets) });
+  return store;
+}
+
+// Come erano combo e spreadsheet quando una pagina li ha letti: dice cosa ha cambiato lei e cosa un'altra scheda.
+const bases = new WeakMap(); // archivio → { combos, sheets } (vedi snapshotItems)
+
+/** Porta nell'archivio aperto da una pagina le modifiche fatte altrove, senza perdere le sue (rebaseItems). */
+export function refreshComboStore(store) {
+  const base = bases.get(store) ?? { combos: new Map(), sheets: new Map() };
+  const now = readComboStore();
+  bases.set(store, {
+    combos: rebaseItems("combo", store.combos, base.combos, now.combos),
+    sheets: rebaseItems("sheet", store.sheets, base.sheets, now.sheets),
+  });
+}
+
+function readComboStore() {
   let raw;
   try {
     raw = JSON.parse(localStorage.getItem(KEY) || "{}") ?? {};
@@ -1220,6 +1297,7 @@ export function loadComboStore() {
   const store = Array.isArray(raw.combos)
     ? { combos: raw.combos, sheets: Array.isArray(raw.sheets) ? raw.sheets : [] }
     : { combos: Object.entries(raw).flatMap(([deckId, list]) => (Array.isArray(list) ? list.map((c) => ({ ...c, deckId: c.deckId ?? deckId })) : [])), sheets: [] };
+  store.combos = store.combos.map(repairCombo).filter(Boolean);
   if (store.combos.some((c) => "deckId" in c) || store.sheets.some((s) => "deckId" in s)) {
     const decks = loadDecks();
     for (const c of store.combos) {
@@ -1236,26 +1314,30 @@ export function loadComboStore() {
 
 /**
  * Salva l'archivio. Combo e spreadsheet già salvati che mancano restano: si cancellano con forgetItems("combo" |
- * "sheet", ids) prima di salvare (data/sync-store.js, per il backup sul profilo).
+ * "sheet", ids) prima di salvare (data/sync-store.js, per il backup sul profilo). Quello che un'altra scheda ha
+ * cambiato dopo la lettura entra in store. Restituisce false se non riesce (il giocatore è già avvisato).
  */
 export function saveComboStore(store) {
+  if (bases.has(store)) refreshComboStore(store);
   let prev = {};
   try {
     prev = JSON.parse(localStorage.getItem(KEY) || "{}") ?? {};
   } catch {
     /* archivio illeggibile: si riscrive */
   }
-  writeComboStoreRaw({
-    combos: mergeForSave("combo", Array.isArray(prev.combos) ? prev.combos : [], store.combos),
-    sheets: mergeForSave("sheet", Array.isArray(prev.sheets) ? prev.sheets : [], store.sheets),
-  });
+  try {
+    // si scrivono insieme, e solo se la scrittura riesce le modifiche si registrano per il backup
+    mergeForSave("combo", Array.isArray(prev.combos) ? prev.combos : [], store.combos, (combos) =>
+      mergeForSave("sheet", Array.isArray(prev.sheets) ? prev.sheets : [], store.sheets, (sheets) => writeComboStoreRaw({ combos, sheets })));
+  } catch (e) {
+    storeFailed("combos", e);
+    return false;
+  }
+  if (bases.has(store)) bases.set(store, { combos: snapshotItems(store.combos), sheets: snapshotItems(store.sheets) });
+  return true;
 }
 
-/** Scrive l'archivio così com'è (ripristino dal backup del profilo: niente registro delle modifiche). */
+/** Scrive l'archivio così com'è (ripristino dal backup del profilo: niente registro). Lancia un errore se non riesce. */
 export function writeComboStoreRaw(store) {
-  try {
-    localStorage.setItem(KEY, JSON.stringify({ v: 2, combos: store.combos, sheets: store.sheets }));
-  } catch {
-    /* storage non disponibile */
-  }
+  localStorage.setItem(KEY, JSON.stringify({ v: 2, combos: store.combos, sheets: store.sheets }));
 }

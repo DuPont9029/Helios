@@ -34,11 +34,15 @@ function runStats(run) {
   };
 }
 
-/** Pubblica (o aggiorna) il record del draft. Senza impronta (draft giocati prima delle versioni) non si pubblica. */
+/**
+ * Pubblica (o aggiorna) il record del draft. Senza impronta (draft giocati prima delle versioni) non si pubblica.
+ * Pool chiusi (draft online "closed"): scelte e mazzo sono segreti e il record è pubblico e firmato, quindi non entrano
+ * nelle statistiche. Un record vuoto (v: 0, chi legge lo ignora) sostituisce quello pubblicato dalle versioni di prima.
+ */
 export async function publishRunStats(run) {
   if (!run?.format?.hash) return;
   const { sk } = identity();
-  const content = JSON.stringify(runStats(run));
+  const content = JSON.stringify(run.online?.pool === "closed" ? { v: 0 } : runStats(run));
   const ev = finalizeEvent({ kind: KIND, created_at: now(), tags: [["d", `helios-cube-stats:${run.id}`], ["t", TAG(run.format.hash)]], content }, fromHex(sk));
   await Promise.allSettled(pool().publish(eloRelays(), ev));
 }

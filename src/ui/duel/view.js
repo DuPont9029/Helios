@@ -14,6 +14,7 @@ import { settings } from "../../data/settings.js";
 import { HINT, LOC, MSG, PHASE, PHASE_NAMES, POS } from "../../core/constants.js";
 import { formatClock } from "../../duel/clock.js";
 import { chooseField } from "../../data/fields3d.js";
+import { Governor, LEVELS } from "../../field3d/quality.js";
 
 // Inclinazione del campo 3D nel duello con "Tilted view" (Settings → Field), in gradi.
 const FIELD_TILT = 30;
@@ -65,8 +66,11 @@ export class DuelView {
       (p, loc, seq) => {
         const ps = this.board.snapshot?.players[p];
         const list = loc === LOC.MZONE ? ps?.mzone : loc === LOC.SZONE ? ps?.szone : null;
-        return list?.[seq]?.code ?? 0;
-      }
+        const c = list?.[seq];
+        // le carte coperte dell'avversario non si nominano
+        return c && this.board.canSee(p, loc, c) ? c.code : 0;
+      },
+      (p, loc, pos) => this.canSeeMsg(p, loc, pos)
     );
     // Registro: anelli della catena (per dire cosa si risolve) e carte coinvolte nella risoluzione in corso.
     this.chainLinks = [];
@@ -97,6 +101,9 @@ export class DuelView {
     // Con un campo 3D scelto, la griglia è già quella del campo 3D (fondo scuro) mentre si carica:
     // il campo 2D non compare per un attimo prima di quello importato.
     const wanted = !!settings.field3d;
+    // Dispositivi lenti: effetti CSS più leggeri, anche con il campo 2D; con quello 3D segue la qualità automatica.
+    const lite = (level) => this.el.classList.toggle("gfx-lite", level.lite);
+    lite(LEVELS[new Governor(settings.graphics, { cores: navigator.hardwareConcurrency || undefined, memory: navigator.deviceMemory || undefined }).level]);
     this.main.classList.toggle("field3d", wanted);
     this.main.classList.toggle("loading3d", wanted);
     let choice;
@@ -110,7 +117,7 @@ export class DuelView {
       // three.js si scarica solo quando serve.
       const { FieldStage } = await import("../../field3d/stage.js");
       if (this.destroyed) return;
-      this.stage = new FieldStage(this.main, { fx: settings.field3dFx, tilt: settings.field3dTilt ? FIELD_TILT : 0 });
+      this.stage = new FieldStage(this.main, { fx: settings.field3dFx, tilt: settings.field3dTilt ? FIELD_TILT : 0, quality: settings.graphics, onLevel: lite });
       const zones = this.board.zoneEls;
       this.stage.setAnchors({ center: this.board.centerEl, left: zones.get(key(this.me, LOC.MZONE, 5)), right: zones.get(key(this.me, LOC.MZONE, 6)) });
       await (choice.theme ? this.stage.loadHelios(choice.theme) : this.stage.load(choice.base, choice.id, choice.sides));
@@ -559,6 +566,15 @@ export class DuelView {
     }
   }
 
+  /** Life Points iniziali: la barra piena, e i numeri fino al primo aggiornamento. */
+  get startLP() {
+    return this.startLP_;
+  }
+  set startLP(lp) {
+    this.startLP_ = lp;
+    for (const ui of this.lpEls) ui.num.textContent = lp;
+  }
+
   setLP(p, lp, animate = true) {
     const old = this.lp[p];
     this.lp[p] = lp;
@@ -925,11 +941,11 @@ export class DuelView {
     return this.wait(cls === "turn" ? 900 : 450);
   }
 
-  async splash(code, label, cls = "") {
+  async splash(code, label, cls = "", hidden = false) {
     if (!this.speed || !code) return;
-    const s = h(`div.splash.${cls || "plain"}`, h("div.splash-card", cardFace(code)), h("div.splash-label", label), h("div.splash-name", cardName(code)));
+    const s = h(`div.splash.${cls || "plain"}`, h("div.splash-card", cardFace(hidden ? 0 : code, { faceDown: hidden })), h("div.splash-label", label), h("div.splash-name", hidden ? "Face-down monster" : cardName(code)));
     this.overlay.append(s);
-    this.hover(code);
+    if (!hidden) this.hover(code);
     await this.wait(750);
     s.classList.add("out");
     setTimeout(() => s.remove(), 250);
@@ -1057,6 +1073,11 @@ export class DuelView {
     return !!this.confirmed?.has(`${p}:${seq}`);
   }
 
+  /** Carte del Deck guardate da un solo giocatore (es. le prime carte del Deck): l'altro non le vede. */
+  hiddenConfirm(m) {
+    return m.type === MSG.CONFIRM_CARDS && !this.reveal && m.player != null && m.player !== this.me && m.cards.some((c) => c.location & LOC.DECK);
+  }
+
   canSeeMsg(p, loc, pos) {
     if (this.reveal || p === this.me) return true;
     if (loc === LOC.HAND || loc === LOC.DECK) return false;
@@ -1097,6 +1118,7 @@ export class DuelView {
       chainCode: (n) => this.chainLinks[n]?.code ?? 0,
       pendulum: !!this.pendulumSummon,
       me: this.me,
+      hiddenConfirm: this.hiddenConfirm(m),
     };
     // Bersagli scelti all'attivazione: vanno sulla riga "Chain N: ... activates X".
     if (m.type === MSG.BECOME_TARGET && !this.resolving && this.lastChain?.line.isConnected && m.cards.length) {
@@ -1243,7 +1265,8 @@ export class DuelView {
       case MSG.SUMMONING:
         return this.splash(m.code, "Normal Summon", "summon");
       case MSG.SPSUMMONING:
-        return this.splash(m.code, this.pendulumSummon ? "Pendulum Summon" : "Special Summon", "spsummon");
+        // Coperto: all'avversario non si dice quale mostro è.
+        return this.splash(m.code, this.pendulumSummon ? "Pendulum Summon" : "Special Summon", "spsummon", !this.canSeeMsg(m.controller, m.location, m.position));
       case MSG.SPSUMMONED:
         this.pendulumSummon = false; // fine della Pendulum Summon (vedi DuelSession)
         return;
@@ -1286,7 +1309,7 @@ export class DuelView {
         for (const c of m.cards) this.board.flash(c.controller, c.location, c.sequence, "flash-target", 900);
         return this.wait(250);
       case MSG.CONFIRM_CARDS:
-        return this.confirmCards(m.cards);
+        return this.hiddenConfirm(m) ? undefined : this.confirmCards(m.cards);
       case MSG.CONFIRM_DECKTOP:
         return this.confirmCards(m.cards, "Top of the Deck");
       case MSG.CONFIRM_EXTRATOP:

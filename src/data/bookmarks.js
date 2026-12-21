@@ -31,6 +31,7 @@ export function seedBookmarks() {
  * Restituisce le carte tolte.
  */
 export function pruneForbiddenBookmarks() {
+  if (settings.lastBanlist === "") return []; // "No banlist": niente è proibito
   const list = banlistByName(settings.lastBanlist) ?? db.banlists[0];
   const marks = settings.bookmarks ?? [];
   if (!list || !marks.length) return [];

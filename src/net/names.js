@@ -9,7 +9,7 @@
 // - Tutto passa da ethers (libreria di riferimento), caricato solo quando serve.
 import { NAMES_CONFIG } from "../data/names-config.js";
 import { settings } from "../data/settings.js";
-import { identity } from "./identity.js";
+import { identity, sha256Hex } from "./identity.js";
 
 // In sviluppo si può puntare a una blockchain locale (localStorage "ygoweb.namesDev": { chainId, address, rpc: [url] }).
 function config() {
@@ -74,7 +74,7 @@ export async function friendlyError(e) {
   const text = {
     BadName: "This name is not valid (3–20 letters, numbers or _, not Duelist)",
     NameTaken: "This name is already taken",
-    AlreadyRegistered: "This wallet already has a name (free it first to take another)",
+    AlreadyRegistered: "This wallet already has a name: use another wallet to register a different one",
     BadCommitment: "The first step is missing or too old: start again",
     Expired: "The authorization expired: ask for a new one",
     BadSignature: "The signature is not valid (or was already used)",
@@ -200,7 +200,10 @@ export async function balanceOf(address) {
 
 // ---------------------------------------------------------------- scrittura (due passi)
 
-const PENDING = "ygoweb.namePending"; // registrazioni a metà (commit fatto): si riprendono se la pagina si chiude
+// Registrazioni a metà, si riprendono se la pagina si chiude: { name, owner, nostr, secret, payer, created, hash, at,
+// registry }. Si salvano prima di mandare il commit (senza il segreto quello pagato è perso): hash = transazione
+// mandata, at = ora del blocco che l'ha presa.
+const PENDING = "ygoweb.namePending";
 const readPending = () => {
   try {
     const v = JSON.parse(localStorage.getItem(PENDING) || "[]");
@@ -209,16 +212,25 @@ const readPending = () => {
     return [];
   }
 };
-const writePending = (list) => {
+const samePending = (a, b) => a.registry === b.registry && a.name.toLowerCase() === b.name.toLowerCase() && a.owner === b.owner && a.payer === b.payer && a.nostr === b.nostr;
+/** Salva (o con done toglie) una registrazione a metà; quelle scadute se ne vanno. false se il browser non la salva. */
+function savePending(p, done = false) {
+  const list = readPending().filter((x) => alive(x) && !samePending(x, p));
   try {
-    localStorage.setItem(PENDING, JSON.stringify(list.slice(-10)));
+    localStorage.setItem(PENDING, JSON.stringify(done ? list : [...list, p]));
+    return true;
   } catch {
-    /* storage pieno */
+    return false; // storage pieno
   }
-};
+}
 // una registrazione a metà vale solo per il suo registro (indirizzo e rete): dopo un nuovo deploy si ricomincia
 const registryId = () => `${config().chainId}:${config().address.toLowerCase()}`;
-export const pendingRegistrations = () => readPending().filter((p) => Date.now() / 1000 - p.at < 86400 && p.registry === registryId());
+// il commit vale un giorno: gli ultimi 10 minuti non bastano per finire
+const COMMIT_LIFE = 86400 - 600;
+const alive = (p) => typeof p?.name === "string" && typeof p.secret === "string" && Date.now() / 1000 - (p.at ?? p.created) < COMMIT_LIFE;
+export const pendingRegistrations = () => readPending().filter((p) => alive(p) && p.registry === registryId());
+/** La propria registrazione già pagata a metà (non quelle pagate per un amico), o null. */
+export const myPendingRegistration = () => pendingRegistrations().findLast((p) => p.owner === p.payer && p.nostr === `0x${identity().pk}` && (p.at || p.hash)) ?? null;
 
 // Limite di gas: la stima della rete più il 20% (le regole del gas cambiano: su Sepolia, con i prezzi nuovi della
 // creazione di dati, commit costa ~128k invece di ~45k). Se la stima non riesce (es. blockchain locale che stima con
@@ -293,13 +305,100 @@ async function waitUntil(ts, steps) {
   }
 }
 
-async function sendAndWait(promise, steps, label) {
-  const tx = await promise;
+const sentError = (label, hash) => new Error(`${label} was sent (transaction ${hash.slice(0, 10)}…) but it is not confirmed yet. Do not pay again: wait a few minutes, then try again and Helios checks it first`);
+
+/** Aspetta il blocco di una transazione già mandata. Se la rete non risponde, l'errore dice che è partita. */
+async function waitTx(tx, steps, label) {
   steps?.(`${label}: waiting for the block… (${tx.hash.slice(0, 10)}…)`);
-  const r = await tx.wait();
-  if (r.status !== 1) throw new Error(`${label} failed`);
+  let r;
+  try {
+    r = await tx.wait();
+  } catch (e) {
+    if (e?.code === "TRANSACTION_REPLACED") {
+      // accelerata dal wallet: vale quella nuova
+      if (e.cancelled) throw new Error(`${label} was cancelled in the wallet`);
+      r = e.receipt;
+    } else if (e?.code === "CALL_EXCEPTION") r = e.receipt;
+    else throw sentError(label, tx.hash);
+  }
+  if (r?.status !== 1) throw new Error(`${label} failed on the blockchain`);
   return r;
 }
+
+// Transazioni mandate e non ancora confermate: registro + wallet + funzione → { call: impronta degli argomenti, hash }.
+// Restano nel browser: ricaricando la pagina a metà non si paga due volte.
+const UNCONFIRMED = "ygoweb.txUnconfirmed";
+const unconfirmed = new Map();
+const loadUnconfirmed = () => {
+  try {
+    return new Map([...Object.entries(JSON.parse(localStorage.getItem(UNCONFIRMED) || "{}") ?? {}), ...unconfirmed]);
+  } catch {
+    return new Map(unconfirmed);
+  }
+};
+/** v: la transazione appena mandata, o null quando si sa com'è finita. */
+function noteUnconfirmed(key, v) {
+  const all = loadUnconfirmed();
+  for (const m of [all, unconfirmed]) v ? m.set(key, v) : m.delete(key);
+  try {
+    localStorage.setItem(UNCONFIRMED, JSON.stringify(Object.fromEntries(all)));
+  } catch {
+    /* storage pieno: resta in memoria finché la pagina è aperta */
+  }
+}
+/**
+ * Manda fn(args) una volta sola: se la stessa chiamata era già partita e non si sapeva com'era finita, prima si guarda
+ * quella (anche dopo un ricaricamento). Finché ce n'è una in attesa non ne parte un'altra dello stesso tipo dallo stesso
+ * wallet, nemmeno con dati un po' diversi (es. la card ridisegnata). onSent(hash) appena è partita.
+ */
+async function sendOnce(c, fn, args, steps, label, onSent) {
+  const key = [registryId(), (await c.runner.getAddress()).toLowerCase(), fn].join(":");
+  const call = await sha256Hex(JSON.stringify(args, (_, v) => (typeof v === "bigint" ? String(v) : v)));
+  const before = loadUnconfirmed().get(key);
+  if (before) {
+    const p = await provider();
+    const r = await p.getTransactionReceipt(before.hash);
+    if (!r && (await p.getTransaction(before.hash))) throw sentError(label, before.hash);
+    noteUnconfirmed(key, null);
+    if (r?.status === 1 && before.call === call) return r;
+  }
+  await c[fn].staticCall(...args, { blockTag: "latest" }); // errore vero del contratto prima di spendere gas
+  const tx = await c[fn](...args, await txOptions(c, fn, args));
+  noteUnconfirmed(key, { call, hash: tx.hash });
+  onSent?.(tx.hash);
+  try {
+    const r = await waitTx(tx, steps, label);
+    noteUnconfirmed(key, null);
+    return r;
+  } catch (e) {
+    if (!/not confirmed yet/.test(e.message)) noteUnconfirmed(key, null);
+    throw e;
+  }
+}
+
+/**
+ * Un wallet ha un solo nome: true se è già proprio questo (registrazione finita senza che Helios lo sapesse), errore se
+ * ne ha un altro. Si guarda prima di pagare: il contratto se ne accorge solo al secondo passo.
+ */
+async function alreadyRegistered(owner, name, nostr) {
+  const r = await nameOfWallet(owner);
+  if (!r.name) return false;
+  if (r.name.toLowerCase() === name.toLowerCase() && r.nostr.toLowerCase() === nostr.toLowerCase()) return true;
+  throw new Error(`The wallet ${owner.slice(0, 6)}…${owner.slice(-4)} already has the name ${r.name}, and a wallet can have only one: use another wallet to register a different name`);
+}
+
+/** Ora del commit di una registrazione a metà (0 se non è mai arrivato sulla blockchain e va rimandato). */
+async function committedAt(c, pend, steps) {
+  if (pend.at) return pend.at;
+  const cm = await c.makeCommitment(pend.name, pend.owner, pend.nostr, pend.secret, pend.payer);
+  const at = Number(await c.commitments(cm));
+  if (at || !pend.hash) return at;
+  const tx = await (await provider()).getTransaction(pend.hash);
+  if (!tx) return 0;
+  return Number((await (await waitTx(tx, steps, "Step 1")).getBlock()).timestamp);
+}
+
+const REGISTER_TYPE = { Register: [{ name: "name", type: "string" }, { name: "nostr", type: "bytes32" }, { name: "nonce", type: "uint256" }, { name: "deadline", type: "uint256" }] };
 
 /**
  * Registra `name` per il wallet di `signer` (lo paga lui) o, con `auth` (firma del giocatore), per chi l'ha firmata
@@ -311,27 +410,57 @@ export async function registerName(signer, name, { auth = null, steps } = {}) {
   const payer = await signer.getAddress();
   const owner = auth?.owner ?? payer;
   const nostr = auth?.nostr ?? `0x${identity().pk}`;
+  const wanted = { name, owner, nostr, payer, registry: registryId() };
+  if (await alreadyRegistered(owner, name, nostr)) {
+    savePending(wanted, true);
+    return { name: (await nameOfWallet(owner)).name, owner };
+  }
   const free = await lookup(name);
   if (free.owner !== ethers.ZeroAddress) throw new Error("This name is already taken");
+  if (auth) await checkAuth(c, name, auth);
   // ripresa: un commit fatto prima (stessi dati) vale ancora
-  let pend = pendingRegistrations().find((p) => p.name.toLowerCase() === name.toLowerCase() && p.owner === owner && p.payer === payer);
+  let pend = pendingRegistrations().find((p) => samePending(p, wanted)) ?? null;
+  let at = pend ? await committedAt(c, pend, steps) : 0;
+  if (at && Date.now() / 1000 - at >= COMMIT_LIFE) pend = null;
   if (!pend) {
-    const secret = ethers.hexlify(ethers.randomBytes(32));
-    const cm = await c.makeCommitment(name, owner, nostr, secret, payer);
-    steps?.("Step 1 of 2: confirm in the wallet");
-    const r = await sendAndWait(c.commit(cm, await txOptions(c, "commit", [cm])), steps, "Step 1");
-    const at = Number((await r.getBlock()).timestamp);
-    pend = { name, owner, nostr, secret, payer, at, registry: registryId() };
-    writePending([...readPending(), pend]);
+    at = 0;
+    pend = { ...wanted, secret: ethers.hexlify(ethers.randomBytes(32)), created: Math.floor(Date.now() / 1000) };
   }
+  if (!at) {
+    if (!savePending(pend)) throw new Error("This browser cannot save the registration (storage full or blocked): nothing was paid. Free some space and try again");
+    const cm = await c.makeCommitment(name, owner, nostr, pend.secret, payer);
+    steps?.("Step 1 of 2: confirm in the wallet");
+    const r = await sendOnce(c, "commit", [cm], steps, "Step 1", (hash) => savePending((pend = { ...pend, hash })));
+    at = Number((await r.getBlock()).timestamp);
+  }
+  pend = { ...pend, at };
+  savePending(pend);
   await waitUntil(pend.at + 61, steps);
   steps?.("Step 2 of 2: confirm in the wallet");
   const args = auth ? [name, owner, nostr, pend.secret, auth.deadline, auth.sig] : [name, nostr, pend.secret];
   const fn = auth ? "registerFor" : "register";
-  await c[fn].staticCall(...args, { blockTag: "latest" }); // errore vero del contratto prima di spendere gas
-  await sendAndWait(c[fn](...args, await txOptions(c, fn, args)), steps, "Step 2");
-  writePending(readPending().filter((p) => p !== pend && !(p.name === pend.name && p.owner === pend.owner && p.payer === pend.payer)));
+  await sendOnce(c, fn, args, steps, "Step 2");
+  savePending(pend, true);
   return { name, owner };
+}
+
+/**
+ * Il permesso firmato dall'amico vale ancora (scadenza, dati e numero d'uso)? Il contratto lo controlla solo al secondo
+ * passo, quando il primo è già pagato.
+ */
+async function checkAuth(c, name, auth) {
+  if (auth.deadline < Date.now() / 1000 + 300) throw new Error("The authorization expired: ask for a new one");
+  const ethers = await ethersLib();
+  let signedBy = "";
+  try {
+    signedBy = ethers.verifyTypedData(await domain(), REGISTER_TYPE, { name, nostr: auth.nostr, nonce: await c.nonces(auth.owner), deadline: auth.deadline }, auth.sig);
+  } catch (e) {
+    if (e?.code !== "INVALID_ARGUMENT" && e?.code !== "BUFFER_OVERRUN") throw e; // rete; se no firma di un'altra forma
+  }
+  if (signedBy.toLowerCase() === auth.owner.toLowerCase()) return;
+  // un wallet che è un contratto firma a modo suo (ERC-1271): lo può dire solo il contratto
+  if ((await (await provider()).getCode(auth.owner)) !== "0x") return;
+  throw new Error("The signature is not valid (or was already used): ask for a new request");
 }
 
 /** Il giocatore firma (gratis) il permesso a un amico di pagargli `name`: { owner, nostr, name, deadline, sig }. */
@@ -339,9 +468,10 @@ export async function signNameRequest(signer, name, days = 3) {
   const c = await contract();
   const owner = await signer.getAddress();
   const nostr = `0x${identity().pk}`;
+  if (await alreadyRegistered(owner, name, nostr)) throw new Error(`${name} is already yours: reload Helios to use it`);
   const deadline = Math.floor(Date.now() / 1000) + days * 86400;
   const nonce = await c.nonces(owner);
-  const sig = await signer.signTypedData(await domain(), { Register: [{ name: "name", type: "string" }, { name: "nostr", type: "bytes32" }, { name: "nonce", type: "uint256" }, { name: "deadline", type: "uint256" }] }, { name, nostr, nonce, deadline });
+  const sig = await signer.signTypedData(await domain(), REGISTER_TYPE, { name, nostr, nonce, deadline });
   return { kind: "register", name, owner, nostr, deadline, sig };
 }
 
@@ -372,8 +502,7 @@ export async function mintCard(signer, card, { auth = null, steps } = {}) {
   steps?.("Confirm in the wallet");
   const args = auth ? [auth.owner, auth.card, auth.deadline, auth.sig] : [card];
   const fn = auth ? "mintFor" : "mint";
-  await c[fn].staticCall(...args, { blockTag: "latest" });
-  await sendAndWait(c[fn](...args, await txOptions(c, fn, args)), steps, "Card");
+  await sendOnce(c, fn, args, steps, "Card");
 }
 
 /**
@@ -402,8 +531,7 @@ export async function previewCard(card, owner) {
 export async function updateCard(signer, card, { steps } = {}) {
   const c = await contract(signer);
   steps?.("Confirm in the wallet");
-  await c.setStyle.staticCall(card, { blockTag: "latest" });
-  await sendAndWait(c.setStyle(card, await txOptions(c, "setStyle", [card])), steps, "Card");
+  await sendOnce(c, "setStyle", [card], steps, "Card");
 }
 
 /**

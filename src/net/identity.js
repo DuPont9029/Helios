@@ -11,6 +11,7 @@ import { entropyToMnemonic } from "@scure/bip39";
 import { wordlist } from "@scure/bip39/wordlists/english.js";
 
 const KEY = "ygoweb.identity";
+const DAMAGED = "ygoweb.identity.damaged"; // copia di un profilo salvato che non si legge più: non si butta via
 const HEX64 = /^[0-9a-f]{64}$/;
 
 export const toHex = (bytes) => [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -27,28 +28,67 @@ export function canonical(v) {
   return JSON.stringify(v ?? null);
 }
 
-function read() {
+/** La chiave (esadecimale) delle parole, o null se le parole non sono valide. */
+function keyOfWords(seed) {
   try {
-    const v = JSON.parse(localStorage.getItem(KEY) || "null");
-    if (!v || !HEX64.test(v.sk)) return null;
-    v.pk = toHex(schnorr.getPublicKey(fromHex(v.sk)));
-    // Le parole valgono solo se danno proprio questa chiave.
-    if (v.seed && !(validateWords(v.seed) && toHex(privateKeyFromSeedWords(v.seed)) === v.sk)) delete v.seed;
-    return v;
+    return typeof seed === "string" && validateWords(seed) ? toHex(privateKeyFromSeedWords(seed)) : null;
   } catch {
     return null;
   }
 }
+const publicKey = (sk) => toHex(schnorr.getPublicKey(fromHex(sk)));
 
-function save(sk, seed = null) {
-  const v = { sk, pk: toHex(schnorr.getPublicKey(fromHex(sk))), ...(seed ? { seed } : {}) };
+/** Quello che c'è salvato si sta per ignorare o sostituire anche se può contenere le parole: se ne tiene una copia. */
+function keepDamaged(raw) {
   try {
-    localStorage.setItem(KEY, JSON.stringify(v));
+    for (let i = 0; raw && i < 10; i++) {
+      const k = i ? `${DAMAGED}.${i}` : DAMAGED;
+      const v = localStorage.getItem(k);
+      if (v === raw) return;
+      if (v === null) return localStorage.setItem(k, raw);
+    }
   } catch {
-    /* storage non disponibile: l'identità vale solo per questa sessione */
+    /* storage non disponibile */
   }
-  return v;
 }
+
+function read() {
+  let raw = null;
+  try {
+    raw = localStorage.getItem(KEY);
+    const v = JSON.parse(raw || "null");
+    if (!v) return null;
+    const fromWords = v.seed ? keyOfWords(v.seed) : null;
+    // chiave rovinata ma parole buone: la chiave si ricava da quelle
+    const usable = (sk) => { try { return HEX64.test(sk ?? "") && !!publicKey(sk); } catch { return false; } };
+    if (fromWords && !usable(v.sk)) v.sk = fromWords;
+    if (!usable(v.sk)) throw new Error("damaged profile");
+    v.pk = publicKey(v.sk);
+    // Le parole valgono solo se danno proprio questa chiave.
+    if (v.seed && fromWords !== v.sk) {
+      keepDamaged(raw);
+      delete v.seed;
+    }
+    return v;
+  } catch {
+    keepDamaged(raw);
+    return null;
+  }
+}
+
+/** Salva l'identità e controlla che ci sia davvero. false: il browser non la conserva (sparisce ricaricando). */
+function store(v) {
+  try {
+    const text = JSON.stringify(v);
+    localStorage.setItem(KEY, text);
+    return localStorage.getItem(KEY) === text;
+  } catch {
+    return false;
+  }
+}
+
+// made: la chiave è nata in questo browser (net/relay-read.js: senza copie sui relay di cui non si sa niente)
+const build = (sk, seed = null, made = false) => ({ sk, pk: publicKey(sk), ...(seed ? { seed } : {}), ...(made ? { made: true } : {}) });
 
 /**
  * Nuova identità da 12 parole nuove. entropy: 16 byte del generatore di rumore fisico (net/trng.js), mescolati in XOR
@@ -63,14 +103,36 @@ function fromNewSeed(entropy = null) {
     seed = entropyToMnemonic(mix, wordlist);
     mix.fill(0);
   } else seed = generateSeedWords();
-  return save(toHex(privateKeyFromSeedWords(seed)), seed);
+  return build(toHex(privateKeyFromSeedWords(seed)), seed, true);
 }
 
 let current = null;
+let stored = true;
 /** L'identità del giocatore ({ sk, pk, seed? } in esadecimale), creata al primo uso. */
 export function identity() {
-  current ??= read() ?? fromNewSeed();
+  if (!current && !(current = read())) {
+    current = fromNewSeed();
+    stored = store(current);
+  }
   return current;
+}
+
+/**
+ * false se il browser non conserva il profilo (storage bloccato o pieno): chiave e wallet spariscono ricaricando la
+ * pagina, quindi la UI lo dice. A ogni chiamata si riprova a salvarlo.
+ */
+export function identitySaved() {
+  const me = identity();
+  if (!stored) stored = store(me);
+  return stored;
+}
+
+/** Sostituisce l'identità: se il browser non la salva resta quella di prima (niente profili che spariscono). */
+function replace(v) {
+  if (!store(v)) throw new Error("This browser did not save the profile (its storage is full or blocked): nothing changed. Free some space or allow site data, then try again");
+  current = v;
+  stored = true;
+  return changed();
 }
 
 /** Cambio di identità (import, profilo nuovo): chi usa la chiave (amici, presenza) riparte. */
@@ -117,15 +179,19 @@ export function importIdentity(text, password = "") {
     }
   } else if (kind === "hex") sk = t.toLowerCase();
   else throw new Error("Paste your 12 seed words, an nsec1… key, a password backup (ncryptsec1…) or a 64-character hexadecimal key");
-  schnorr.getPublicKey(fromHex(sk)); // lancia se la chiave non è valida
-  current = save(sk, seed);
-  return changed();
+  publicKey(sk); // lancia se la chiave non è valida
+  // Stessa chiave di adesso (nsec, hex o backup, che non contengono le parole): le parole che la danno si tengono.
+  const now = identity();
+  if (now.sk === sk) {
+    if (!seed && keyOfWords(now.seed) === sk) seed = now.seed;
+    return replace(build(sk, seed, now.made));
+  }
+  return replace(build(sk, seed));
 }
 
 /** Profilo nuovo (parole nuove, dal rumore fisico se c'è entropy): quello di prima si perde se non è stato esportato. */
 export function newIdentity(entropy = null) {
-  current = fromNewSeed(entropy);
-  return changed();
+  return replace(fromNewSeed(entropy));
 }
 
 /** Chiave pubblica (npub1…) e segreta (nsec1…) nel formato NIP-19, usato da tutti i client Nostr. */

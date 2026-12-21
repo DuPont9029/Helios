@@ -39,13 +39,13 @@ export function parseDeckLink(hash) {
   }
 }
 
-/** Salva una copia del mazzo tra i propri (nome unico); restituisce il nome usato. */
+/** Salva una copia del mazzo tra i propri (nome unico); restituisce il nome usato (null se non si riesce a salvarlo). */
 export function saveSharedDeck(deck, suffix = "") {
   const own = loadDecks();
   const base = suffix ? `${deck.name} (${suffix})` : deck.name;
   let name = base;
   for (let i = 2; own.some((x) => x.name === name); i++) name = `${base} ${i}`;
-  saveDecks([...own, { ...emptyDeck(name), main: [...deck.main], extra: [...(deck.extra ?? [])], side: [...(deck.side ?? [])] }]);
+  if (!saveDecks([...own, { ...emptyDeck(name), main: [...deck.main], extra: [...(deck.extra ?? [])], side: [...(deck.side ?? [])] }])) return null;
   toast(`"${name}" added to your decks`, { kind: "ok" });
   return name;
 }
@@ -58,8 +58,7 @@ export function viewSharedDeck(deck, { from = "" } = {}) {
     subtitle: from ? `Shared by ${from}` : "Shared decklist",
     actions: [{ label: "Save to my decks", icon: "download", title: "Save a copy of this decklist among your decks", onClick: () => {
       if (saved) return toast("Already saved in your decks");
-      saved = true;
-      saveSharedDeck(deck, from);
+      saved = !!saveSharedDeck(deck, from);
     } }],
   });
 }
@@ -124,7 +123,7 @@ export function initDeckShare() {
       actions: [
         { label: "Ignore", value: null },
         { label: "View", onClick: (close) => { close(); viewSharedDeck(deck, { from: name }); } },
-        { label: "Save to my decks", primary: true, onClick: (close) => { close(); saveSharedDeck(deck, name); } },
+        { label: "Save to my decks", primary: true, onClick: (close) => saveSharedDeck(deck, name) && close() },
       ],
     });
   });

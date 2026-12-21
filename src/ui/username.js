@@ -5,7 +5,7 @@ import { openModal, toast } from "./modal.js";
 import { settings } from "../data/settings.js";
 import { identity } from "../net/identity.js";
 import { copyText } from "../net/clipboard.js";
-import { socialState, sendDirect, onNameMessage } from "../net/social.js";
+import { socialState, sendLasting, messageFits, onNameMessage } from "../net/social.js";
 import { cardFace } from "./card.js";
 import * as names from "../net/names.js";
 import { CHAINS } from "../data/names-config.js";
@@ -16,30 +16,50 @@ const fmtEth = (wei) => {
   return `${s} ETH`;
 };
 
-/** Scelta di chi paga: wallet del profilo, wallet del browser o un amico. Restituisce un elemento e get(). */
-// Con un wallet del browser collegato (MetaMask, OneKey…) l'Ethereum del giocatore è quello: il wallet ETH derivato
-// dalle parole di Helios non si propone.
 const webWalletOn = () => !!savedWallet();
 
-function payerPicker({ allowFriend = true, note = "" } = {}) {
+// Un pagamento alla volta, anche se la finestra si chiude e si riapre mentre il primo è ancora in corso.
+let paying = false;
+async function onePayment(fn) {
+  if (paying) throw new Error("Another payment is still in progress: wait for it to finish");
+  paying = true;
+  try {
+    return await fn();
+  } finally {
+    paying = false;
+  }
+}
+/** Errore di un pagamento: nella sua finestra, o come avviso se intanto è stata chiusa. */
+async function showError(progress, e) {
+  const text = await names.friendlyError(e);
+  if (!progress.isConnected) return toast(text, { kind: "error", ms: 8000 });
+  progress.className = "small name-progress error";
+  progress.textContent = text;
+}
+
+/** Scelta di chi paga: wallet del profilo, wallet del browser o un amico. Restituisce un elemento e get(). */
+// Con un wallet del browser collegato (MetaMask, OneKey…) si parte da quello; quello di Helios (dalle 12 parole) resta
+// tra le scelte: può avere degli ETH o essere il proprietario del nome. prefer: promessa di "helios" o "browser".
+function payerPicker({ allowFriend = true, note = "", prefer = null } = {}) {
   let via = identity().seed && !webWalletOn() ? "helios" : "browser";
   let friendPk = "";
+  let chosen = false;
   const box = h("div.payer-box");
   const paint = async () => {
     const friends = socialState().friends.filter((f) => f.status === "friend");
     const opt = (v, label, desc, disabled = false) => h(`label.payer-opt${via === v ? ".on" : ""}${disabled ? ".off" : ""}`,
-      h("input", { type: "radio", name: "payer", checked: via === v, disabled, onchange: () => { via = v; paint(); } }),
+      h("input", { type: "radio", name: "payer", checked: via === v, disabled, onchange: () => { via = v; chosen = true; paint(); } }),
       h("div", h("b", label), h("div.muted.small", desc)));
     const helios = h("div.muted.small", "…");
     clear(box).append(...[
-      webWalletOn() ? null : opt("helios", "My Helios wallet", helios, !identity().seed),
+      opt("helios", "My Helios wallet", identity().seed ? helios : "This profile has no seed words", !identity().seed),
       opt("browser", "My browser wallet", "OneKey, MetaMask, Rabby… (the extension asks you to confirm)"),
-      allowFriend ? opt("friend", "Ask a friend to pay", friends.length ? "You sign for free with your Helios wallet, your friend pays the gas" : "Add a friend first (Online → Friends)", !friends.length || !identity().seed) : null,
+      allowFriend ? opt("friend", "Ask a friend to pay", friends.length ? `You sign for free with your ${webWalletOn() ? "browser" : "Helios"} wallet, your friend pays the gas` : "Add a friend first (Online → Friends)", !friends.length || !identity().seed) : null,
       via === "friend" && friends.length
         ? h("select.select", { onchange: (e) => (friendPk = e.target.value) }, h("option", { value: "" }, "Choose a friend…"), friends.map((f) => h("option", { value: f.pk, selected: friendPk === f.pk }, names.displayName(f.pk, f.name))))
         : null,
       note ? h("p.muted.small", note) : null].filter(Boolean)); // append() scriverebbe "null"
-    if (identity().seed && !webWalletOn()) {
+    if (identity().seed) {
       try {
         const s = await names.heliosSigner();
         const a = await s.getAddress();
@@ -52,7 +72,19 @@ function payerPicker({ allowFriend = true, note = "" } = {}) {
     }
   };
   paint();
+  prefer?.then((v) => {
+    if (chosen || !v || v === via) return;
+    via = v;
+    paint();
+  }, () => {});
   return { el: box, get: () => ({ via, friendPk }) };
+}
+
+/** Quale dei due wallet ha questo indirizzo: "helios" o "browser". */
+async function walletOf(address) {
+  if (savedWallet()?.address.toLowerCase() === address.toLowerCase()) return "browser";
+  const helios = identity().seed ? await (await names.heliosSigner()).getAddress() : "";
+  return address.toLowerCase() === helios.toLowerCase() ? "helios" : "browser";
 }
 
 const signerFor = (via) => (via === "browser" ? names.browserSigner() : names.heliosSigner());
@@ -61,10 +93,11 @@ const signerFor = (via) => (via === "browser" ? names.browserSigner() : names.he
 
 /** Finestra dello username. first: proposta all'avvio (si può rimandare). */
 export function openUsernameDialog({ first = false, onDone } = {}) {
-  const input = h("input.input", { maxLength: 20, placeholder: "YourName", autocomplete: "off", value: settings.username || "" });
+  const half = names.myPendingRegistration(); // primo passo già pagato, finestra o pagina chiusa prima del secondo
+  const input = h("input.input", { maxLength: 20, placeholder: "YourName", autocomplete: "off", value: half?.name ?? (settings.username || "") });
   const status = h("p.small.muted.name-status");
   const progress = h("p.small.name-progress");
-  const payer = payerPicker({ note: "Registering costs only Ethereum gas (a few cents today): the name is yours until you free it. Two steps, one minute apart, so nobody can steal the name while it is being registered." });
+  const payer = payerPicker({ prefer: half ? walletOf(half.payer) : null, note: "Registering costs only Ethereum gas (a few cents today): the name is yours until you free it. Two steps, one minute apart, so nobody can steal the name while it is being registered." });
   let free = false;
   let t = 0;
   const check = () => {
@@ -98,6 +131,8 @@ export function openUsernameDialog({ first = false, onDone } = {}) {
         ? "Helios usernames are now unique: each one belongs to one wallet, on Ethereum. Until you register yours, other players see you as "
         : "Your unique name on Helios, registered on Ethereum. Other players see you as ",
         h("b", first || !settings.username ? names.provisionalName(identity().pk) : settings.username), "."),
+      half ? h("p.status-box", `The first step for ${half.name} is already paid: press Register to finish it with the same wallet.`) : "",
+      settings.username ? h("p.muted.small", `A wallet can have only one name, and ${settings.usernameWallet.slice(0, 6)}…${settings.usernameWallet.slice(-4)} already has ${settings.username}: to register a different one, pay with another wallet.`) : "",
       h("label.field", h("span", "Username"), input),
       status,
       payer.el,
@@ -122,21 +157,20 @@ export function openUsernameDialog({ first = false, onDone } = {}) {
               if (!friendPk) throw new Error("Choose a friend");
               steps("Signing the request (free)…");
               const req = await names.signNameRequest(signer, name);
-              const n = await sendDirect(friendPk, { t: "name-pay", req });
+              const n = await sendLasting(friendPk, { t: "name-pay", req });
               if (!n) throw new Error("The Nostr relays did not answer: try again");
               toast("Request sent: when your friend pays, the name becomes yours", { kind: "ok", ms: 5000 });
               settings.usernameAsked = { name, owner: req.owner, at: Date.now() };
               close(true);
               return;
             }
-            const r = await names.registerName(signer, name, { steps });
+            const r = await onePayment(() => names.registerName(signer, name, { steps }));
             await names.adoptUsername(r.name, r.owner);
             toast(`You are ${r.name} on Helios`, { kind: "ok" });
             close(true);
             onDone?.();
           } catch (e) {
-            progress.className = "small name-progress error";
-            progress.textContent = await names.friendlyError(e);
+            await showError(progress, e);
           } finally {
             busy = false;
           }
@@ -156,6 +190,15 @@ const PATTERNS = ["rays", "grid", "waves", "hex", "stars", "plain"];
 export const cardBio = (s, max = 48) => String(s ?? "").replace(/[^\x20-\x7e]|[<>&"\\]/g, "").slice(0, max);
 const MAX_AVATAR = 12000; // come nel contratto (byte del data URL)
 const MAX_COVER = 8000;
+
+/** Immagine ridotta a w × h come data URL sotto `max` caratteri; se non basta la qualità, anche più piccola. */
+async function smallImage(src, w, h, max) {
+  for (const k of [1, 0.75, 0.5]) {
+    const url = await shrinkImage(src, Math.round(w * k), Math.round(h * k), max);
+    if (url) return url;
+  }
+  return "";
+}
 
 /** Immagine ridotta a w × h (ritagliata al centro) come data URL WebP/JPEG sotto `max` caratteri; "" se non si carica. */
 function shrinkImage(src, w, h, max) {
@@ -184,22 +227,23 @@ function shrinkImage(src, w, h, max) {
 }
 
 /** Copertina di un mazzo: l'immagine della carta passa dal proxy wsrv.nl (le immagini delle carte non hanno CORS). */
-async function coverOf(code) {
+async function coverOf(code, shrink) {
   if (!code) return "";
   const { imageUrl } = await import("../data/settings.js");
   const url = imageUrl(code);
-  return shrinkImage(url.startsWith("data:") ? url : `https://wsrv.nl/?url=${encodeURIComponent(url)}&w=240&output=jpg`, 120, 176, MAX_COVER);
+  return (shrink < 1 ? smallImage : shrinkImage)(url.startsWith("data:") ? url : `https://wsrv.nl/?url=${encodeURIComponent(url)}&w=240&output=jpg`, 120, 176, MAX_COVER * shrink);
 }
 
 const toHex = (dataUrl) => "0x" + [...new TextEncoder().encode(dataUrl)].map((b) => b.toString(16).padStart(2, "0")).join("");
 
 /**
  * Dati della card on-chain dalla scheda del giocatore: colore, motivo, frase, immagine del profilo, indirizzo XMR del
- * wallet di Helios (se showXmr) e i 3 mazzi giocati online più recenti con la copertina. Restituisce { input, preview }.
+ * wallet di Helios (se showXmr) e i 3 mazzi giocati online più recenti con la copertina. shrink: quanto possono pesare
+ * le immagini rispetto al massimo del contratto. Restituisce { input, preview }.
  */
-export async function buildCardInput({ showXmr = true } = {}) {
+export async function buildCardInput({ showXmr = true, shrink = 1 } = {}) {
   const { cardDecks } = await import("../net/public-profile.js");
-  const avatar = await shrinkImage(settings.avatar, 96, 96, MAX_AVATAR);
+  const avatar = await (shrink < 1 ? smallImage : shrinkImage)(settings.avatar, 96, 96, MAX_AVATAR * shrink);
   let xmr = "";
   if (showXmr && identity().seed) {
     const { bip39Seed, moneroWallet } = await import("../net/wallets.js");
@@ -208,7 +252,7 @@ export async function buildCardInput({ showXmr = true } = {}) {
   const decks = [];
   for (const d of cardDecks().slice(0, 3)) {
     const name = cardBio(d.name, 24).trim() || "Deck";
-    const cover = await coverOf(d.cover && [...d.main, ...d.extra].includes(d.cover) ? d.cover : d.main[0]);
+    const cover = await coverOf(d.cover && [...d.main, ...d.extra].includes(d.cover) ? d.cover : d.main[0], shrink);
     decks.push({ name, main: Math.min(60, d.main.length), extra: Math.min(15, d.extra.length), cover });
   }
   // ranking ELO di Helios (classifica su Nostr): sulla card è una fotografia di adesso
@@ -242,11 +286,13 @@ export function openMintDialog({ update = false, onDone } = {}) {
   const cost = h("p.small.muted.mint-cost");
   let built = null;
   let painting = 0;
-  const paintPreview = async () => {
+  let shrink = 1; // meno di 1: immagini ridotte per stare nella richiesta a un amico
+  const paintPreview = async (ready = null) => {
     const my = ++painting;
+    if (!ready) shrink = 1;
     built = null;
     clear(preview).append(h("p.muted.small", "Preparing your card…"));
-    const next = await buildCardInput({ showXmr: xmrBox.checked });
+    const next = ready ?? (await buildCardInput({ showXmr: xmrBox.checked }));
     if (my !== painting) return;
     built = next;
     showCost(my);
@@ -289,14 +335,25 @@ export function openMintDialog({ update = false, onDone } = {}) {
       if (my === painting) cost.textContent = `Cannot estimate the cost now (${e.shortMessage ?? e.message})`;
     }
   };
-  const ownWallet = async () => {
-    // la card la conia (e la aggiorna) il wallet a cui è intestato il nome
-    if (savedWallet()?.address.toLowerCase() === owner.toLowerCase()) return "browser";
-    const helios = identity().seed ? await (await names.heliosSigner()).getAddress() : "";
-    return owner.toLowerCase() === helios.toLowerCase() ? "helios" : "browser";
+  const ownWallet = () => walletOf(owner); // la card la conia (e la aggiorna) il wallet a cui è intestato il nome
+  // La richiesta a un amico deve stare in un messaggio: se non ci sta, immagini più leggere (la firma copre anche quelle,
+  // quindi prima si rivede l'anteprima). true se è già pronta da mandare.
+  const fitRequest = async (friendPk) => {
+    const fits = (card) => messageFits(friendPk, { t: "name-pay", req: { kind: "card", owner, card, deadline: 9999999999, sig: "0x" + "0".repeat(130) } });
+    if (fits(built.input)) return true;
+    const showXmr = xmrBox.checked;
+    for (const k of [0.75, 0.55, 0.4, 0.25, 0.15]) {
+      const next = await buildCardInput({ showXmr, shrink: k });
+      if (!fits(next.input)) continue;
+      shrink = k;
+      await paintPreview(next);
+      return false;
+    }
+    throw new Error("This card is too big to send to a friend: show fewer decks or use a simpler picture");
   };
-  const payer = payerPicker({ allowFriend: !update, note: `${update ? "Rewrites your card with the data of your player card (one transaction, same number)." : "Your card is an NFT on Ethereum, bound to " + owner.slice(0, 8) + "…, with everything stored on-chain."} Only gas, no price.` });
-  xmrBox.addEventListener("change", paintPreview);
+  let busy = false;
+  const payer = payerPicker({ allowFriend: !update, prefer: ownWallet(), note: `${update ? "Rewrites your card with the data of your player card (one transaction, same number)." : "Your card is an NFT on Ethereum, bound to " + owner.slice(0, 8) + "…, with everything stored on-chain."} Only gas, no price.` });
+  xmrBox.addEventListener("change", () => paintPreview());
   paintPreview();
   const m = openModal({
     title: update ? "Update your on-chain card" : "Mint your on-chain card",
@@ -308,29 +365,38 @@ export function openMintDialog({ update = false, onDone } = {}) {
         label: update ? "Update" : "Mint",
         primary: true,
         onClick: async (close) => {
+          if (busy) return; // un secondo clic pagherebbe due volte
+          busy = true;
           const { via, friendPk } = payer.get();
           const steps = (s) => (progress.textContent = s);
           progress.className = "small name-progress muted";
           try {
             if (!built) throw new Error("The card is still being prepared: wait a moment");
             const mine = await ownWallet();
-            const ownerSigner = await signerFor(mine);
             if (via === "friend") {
               if (!friendPk) throw new Error("Choose a friend");
-              const req = await names.signCardRequest(ownerSigner, built.input);
-              if (!(await sendDirect(friendPk, { t: "name-pay", req }))) throw new Error("The Nostr relays did not answer: try again");
+              if (!(await fitRequest(friendPk))) return steps("The pictures were made lighter to fit in the request to your friend: check the preview, then press Mint again.");
+              const req = await names.signCardRequest(await signerFor(mine), built.input);
+              if (!messageFits(friendPk, { t: "name-pay", req })) throw new Error("This card is too big to send to a friend: show fewer decks or use a simpler picture");
+              if (!(await sendLasting(friendPk, { t: "name-pay", req }))) throw new Error("The Nostr relays did not answer: try again");
               toast("Request sent to your friend", { kind: "ok" });
               return close(true);
             }
             if (via !== mine) throw new Error(`The card is ${update ? "updated" : "minted"} by the wallet that owns the name: choose "${mine === "helios" ? "My Helios wallet" : "My browser wallet"}"${update ? "" : ", or ask a friend"}`);
-            if (update) await names.updateCard(ownerSigner, built.input, { steps });
-            else await names.mintCard(ownerSigner, built.input, { steps });
+            if (shrink < 1) {
+              await paintPreview();
+              return steps("The pictures are back to full quality: check the preview, then press Mint again.");
+            }
+            const card = built.input;
+            const ownerSigner = await signerFor(mine);
+            await onePayment(() => (update ? names.updateCard : names.mintCard)(ownerSigner, card, { steps }));
             toast(update ? "Your on-chain card is updated" : "Your on-chain card is minted", { kind: "ok" });
             close(true);
             onDone?.();
           } catch (e) {
-            progress.className = "small name-progress error";
-            progress.textContent = await names.friendlyError(e);
+            await showError(progress, e);
+          } finally {
+            busy = false;
           }
         },
       },
@@ -383,6 +449,7 @@ export const nameRequests = () => requests.filter((x) => x.req.deadline > Date.n
 
 /** Paga la richiesta di un amico (finestra con la scelta del wallet). */
 export function payRequest(x, onDone) {
+  let busy = false;
   const progress = h("p.small.name-progress");
   const payer = payerPicker({ allowFriend: false, note: x.req.kind === "register" ? `${x.name} asks you to register the username "${x.req.name}" for them. You pay the gas (a few cents today), the name is theirs.` : `${x.name} asks you to mint their on-chain player card. You pay the gas, the card is theirs.` });
   openModal({
@@ -395,21 +462,22 @@ export function payRequest(x, onDone) {
         label: "Pay",
         primary: true,
         onClick: async (close) => {
+          if (busy) return; // un secondo clic pagherebbe due volte
+          busy = true;
           const steps = (s) => (progress.textContent = s);
           progress.className = "small name-progress muted";
           try {
             const signer = await signerFor(payer.get().via);
-            if (x.req.kind === "register") await names.registerName(signer, x.req.name, { auth: x.req, steps });
-            else await names.mintCard(signer, null, { auth: x.req, steps });
-            await sendDirect(x.from, { t: "name-paid", kind: x.req.kind, name: x.req.name ?? "" });
-            requests.splice(requests.indexOf(x), 1);
-            saveRequests();
+            await onePayment(() => (x.req.kind === "register" ? names.registerName(signer, x.req.name, { auth: x.req, steps }) : names.mintCard(signer, null, { auth: x.req, steps })));
+            declineRequest(x); // pagata: non è più tra quelle aperte
+            await sendLasting(x.from, { t: "name-paid", kind: x.req.kind, name: x.req.name ?? "" }).catch(() => 0);
             toast(`Paid for ${x.name}`, { kind: "ok" });
             close(true);
             onDone?.();
           } catch (e) {
-            progress.className = "small name-progress error";
-            progress.textContent = await names.friendlyError(e);
+            await showError(progress, e);
+          } finally {
+            busy = false;
           }
         },
       },
@@ -417,7 +485,10 @@ export function payRequest(x, onDone) {
   });
 }
 
+const handled = new Map(); // amico e tipo → ora dell'ultima richiesta pagata o rifiutata
+const kindKey = (x) => `${x.from}:${x.req.kind}`;
 export function declineRequest(x) {
+  handled.set(kindKey(x), Math.max(handled.get(kindKey(x)) ?? 0, x.at));
   const i = requests.indexOf(x);
   if (i >= 0) requests.splice(i, 1);
   saveRequests();
@@ -438,6 +509,9 @@ export async function initUsernames({ prompt }) {
       if (!req) return;
       const x = { from: m.from, name: names.displayName(m.from, m.name), req, at: m.at };
       const i = requests.findIndex((y) => y.from === x.from && y.req.kind === req.kind);
+      // i relay possono mandarle in un ordine qualsiasi: una più vecchia non sostituisce quella che c'è, e non torna
+      // dopo che una più recente è stata pagata o rifiutata
+      if (Math.max(requests[i]?.at ?? 0, handled.get(kindKey(x)) ?? 0) > x.at) return;
       if (i >= 0) requests.splice(i, 1);
       requests.push(x);
       saveRequests();

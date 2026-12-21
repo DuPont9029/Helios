@@ -22,7 +22,7 @@ const LIVE_HOURS = 12;
 const POOLS_WAIT_MS = 8000;
 const REJOIN_WAIT_MS = 30000;
 
-/** Draft online in corso su questo computer (per rientrare): { code, seat, token, start, saved }. */
+/** Draft online in corso su questo computer (per rientrare): { code, seat, token, start, binder, saved }. */
 export function liveDraft() {
   try {
     const d = JSON.parse(localStorage.getItem(LIVE_KEY) || "null");
@@ -286,7 +286,9 @@ export async function joinDraft(app) {
 function runDraft(app, net, start, me, myToken, early = [], restored = null) {
   const draft = restored ?? new NetDraft(net, start, { me });
   if (!restored) for (const [msg, from] of early) draft.onMessage(msg, from);
-  if (me != null && myToken) saveLive({ code: start.code, seat: me, token: myToken, start: stripStart(start) });
+  if (me != null && myToken) saveLive({ code: start.code, seat: me, token: myToken, start: stripStart(start), binder: draft.pool(draft.me ?? me) });
+  // Le mie carte restano nel mio browser: rientrando, con due soli computer, nessun altro le conosce.
+  if (me != null && myToken) draft.onSave = (binder) => saveLive({ code: start.code, seat: me, token: myToken, start: stripStart(start), binder });
   const offLeave = net.onLeave((peer) => draft.peerLeft(peer));
   // Chi rientra chiede il suo posto anche a chi entra dopo (es. il custode collegato in ritardo).
   const offJoin = net.onJoin(() => draft.publish());
@@ -412,7 +414,7 @@ export async function rejoinDraft(app) {
   } catch (e) {
     return alertModal("Room not available", String(e?.message ?? e));
   }
-  const draft = new NetDraft(net, live.start, { me: null });
+  const draft = new NetDraft(net, live.start, { me: null, saved: live.binder });
   const ask = (peer) => draft.askSeat(live.seat, live.token, peer);
   const offJoin = net.onJoin(ask);
   for (const p of net.peers()) ask(p);
@@ -430,6 +432,6 @@ export async function rejoinDraft(app) {
     if (forget) forgetLiveDraft();
     return backToLimited(app);
   }
-  toast("You are back at the table");
+  toast(draft.pool(draft.me).some((x) => x.fill) ? "You are back at the table. Some earlier picks were only saved in the browser you left: random cards replace them" : "You are back at the table", { ms: 7000 });
   runDraft(app, net, live.start, draft.me, live.token, [], draft);
 }

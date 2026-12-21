@@ -9,7 +9,7 @@ Tre sezioni:
 
 ## 1. Da correggere
 
-Nessun bug aperto.
+Nessuno.
 
 ---
 
@@ -25,6 +25,16 @@ Nessun bug aperto.
 - [ ] **Richiesta di pagamento dello username che non arriva**: la richiesta di pagare username o card a un amico spesso andava persa: arrivava prima che la pagina fosse pronta a gestirla (il gestore parte solo dopo il controllo dello username su Ethereum) e, segnata come letta, i relay non la rimandavano più; si perdeva anche ricaricando la pagina o se la lista amici non era ancora scaricata. Ora i messaggi arrivati prima si tengono da parte, le richieste aperte si salvano nel browser e quelle di amici non ancora scaricati si rileggono dopo la sincronizzazione.
 - [ ] **Account importato con la scheda del browser di prima**: importando le parole su un browser che aveva già un altro profilo, immagine, frase, colori e mazzi della scheda restavano quelli di prima e venivano pubblicati sopra la scheda dell'account; lo username non veniva ripreso finché non si ricaricava. Ora al cambio di account la scheda viene presa da quella pubblicata dall'account e lo username dal suo wallet, e Settings si ridisegna.
 - [ ] **"Not enough ETH" senza dire quanto serve, e ETH richiesti troppo alti**: la finestra del conio diceva solo "Not enough ETH in this wallet to pay the gas" anche con ETH sufficienti per il costo reale, perché il prezzo del gas era quello predefinito di ethers (tetto 2 × base fee + 1 gwei di mancia): il wallet doveva avere fino a 4 volte quello che avrebbe speso. Ora mancia piccola (0,01–0,1 gwei), tetto 1,5 × base fee, abbassato fino al saldo se il saldo copre comunque il costo; la finestra mostra il costo di adesso (gas, gwei, costo probabile e massimo, saldo del wallet, quanto manca) e una card troppo grande per una transazione (limite 16.777.216 gas) viene segnalata prima di firmare.
+- [ ] **Reimportare il profilo cancella le 12 parole**: Grave. Importando la stessa chiave come nsec, hex o backup con password si perde l'unica copia delle parole, e con loro l'accesso ai wallet derivati (`src/net/identity.js:43`, `src/net/identity.js:100`).
+- [ ] **Profilo non salvato ma utilizzabile**: se il browser rifiuta la scrittura, il profilo nuovo e il suo wallet funzionano fino al ricaricamento e poi spariscono (confermato in parte) (`src/net/identity.js:30`).
+- [ ] **Change username paga e poi fallisce**: con un wallet che ha già un nome si paga il primo passo e poi il contratto rifiuta (`src/ui/username.js:111`, `src/net/names.js:308`).
+- [ ] **Registrazione persa ricaricando**: se si ricarica prima della conferma del primo passo si perde il segreto, e il passo va pagato di nuovo (`src/net/names.js:203`).
+- [ ] **Doppio pagamento con Update**: un secondo clic durante l'attesa invia una seconda operazione a pagamento (`src/ui/username.js:310`).
+- [ ] **Wallet di Helios nascosto**: con un wallet del browser collegato non si può scegliere quello di Helios, l'unico valido per aggiornare la card (`src/ui/username.js:292`, `src/ui/wallets.js:169`).
+- [ ] **Richiesta di pagamento con immagine grande**: oltre circa 14.000 caratteri di immagine il destinatario scarta la richiesta, ma chi la invia vede "Request sent" (`src/ui/username.js:157`).
+- [ ] **Richieste perse da chi è offline**: dopo 24 ore offline circa metà delle richieste di pagamento non viene più letta (`src/net/social.js:299`).
+- [ ] **Richiesta vecchia al posto di quella nuova**: se i messaggi arrivano in ordine diverso, resta la richiesta meno recente (`src/ui/username.js:435`).
+- [ ] **Doppio pagamento ricaricando la pagina**: ricaricando mentre conio, aggiornamento della card o secondo passo della registrazione non sono ancora confermati, premendo di nuovo si può pagare due volte (`src/net/names.js`, `sendOnce`).
 
 ### Duello
 - [ ] **Posizione, materiali e carte coperte nella board di partenza**: in Vs CPU e Test Duel i mostri messi sul campo nella board di partenza partivano sempre scoperti in Attacco, senza poter scegliere zona, posizione o materiali Xyz. Fatto: nel riepilogo di "Starting hand and board" ogni carta sul campo ha zona e posizione (scoperta in Attacco, scoperta in Difesa, coperta) e gli Xyz il pulsante Materials (scelti nel deck builder), come nello stato di partenza del Combo Trainer; un mostro Pendulum scoperto nella prima o nell'ultima zona Magie/Trappole è una scala.
@@ -37,6 +47,21 @@ Nessun bug aperto.
 - [ ] **Bottone del log coperto dalla carta**: ![alt text](image-4.png) alzare il bottone che apre il log, perché viene coperto dalla schermata della carta come in figura.
 - [ ] **Livello modificato non visibile**: sul campo non si vede il livello di un mostro se è stato modificato da un effetto.
 - [ ] **Replay persi dopo una dichiarazione di Tipo**: un duello in cui si dichiarava un Tipo ("Declare a Type") non finiva tra i replay, e il salvataggio fallito toglieva dalla lista anche i replay più vecchi (scambiato per memoria piena). Fatto: i replay salvano anche le risposte con numeri grandi (anche nei codici HELIOS-REPLAY), e solo la memoria piena toglie i replay più vecchi.
+- [ ] **Declare a Type blocca il duello online**: Grave. La risposta contiene un BigInt e il controllo dei messaggi la scarta: l'avversario non la riceve e il duello si ferma. Si fermano anche gli spettatori, e chi trasmette può perdere il pannello della rivincita (`src/net/guard.js:58`, `src/net/spectate.js:113`).
+- [ ] **Timeout diverso tra i due giocatori**: Grave. Con un'evocazione o un'attivazione fatta di più prompt e quasi tutto il tempo consumato, i due client calcolano il timer in modo diverso e possono non concordare su chi ha perso per tempo (`src/duel/session.js:245`).
+- [ ] **La finestra di catena nomina carte coperte**: Grave. Il testo usa la board non censurata: compaiono il nome del mostro coperto attaccato e quello delle carte bandite coperte (`src/ui/duel/chain-context.js:47`, `src/ui/duel/view.js:63`).
+- [ ] **Conferme private del Deck visibili all'altro giocatore**: quando un effetto fa guardare in privato carte del Deck, log e animazione le mostrano anche all'altro giocatore (`src/ui/duel/view.js:1067`).
+- [ ] **Carte bandite coperte visibili nella finestra di scelta**: se un effetto fa scegliere tra le carte bandite coperte dell'avversario, la finestra ne mostra la faccia (`src/ui/duel/prompts.js:71`).
+- [ ] **Vincitore sbagliato lasciando la schermata finale**: se il vincitore esce mentre il client dell'altro sta ancora finendo le animazioni, può risultare sconfitto (`src/duel/session.js:321`, `src/ui/duel/view.js:1267`).
+- [ ] **Rese contemporanee con vincitori opposti**: se i due giocatori si arrendono quasi nello stesso istante, ognuno vede l'altro come vincitore (`src/duel/session.js:615`).
+- [ ] **Script non scaricato, regole diverse**: se il download dello script di una carta fallisce per uno solo dei giocatori, le mosse legali cambiano ma il checksum resta uguale: la differenza non viene segnalata (`src/duel/worker.js:34`, `src/duel/session.js:373`).
+- [ ] **Master Rule 3: zone Pendulum nascoste**: quando si piazza la prima scala le due zone da scegliere sono nascoste (`display: none`) (`src/core/zones.js:11`).
+- [ ] **Master Rule 3: zone Pendulum sovrapposte in Test Duel**: le zone Pendulum dei due giocatori stanno nelle stesse celle e quelle del giocatore in basso prendono tutti i clic (`src/ui/duel/board.js:79`).
+- [ ] **Life Points iniziali mostrati come 8000**: con LP iniziali diversi (es. Speed Duel, 4000) si vede 8000 finché gli LP non cambiano (`src/ui/duel/view.js:294`).
+- [ ] **Segnalini che si accumulano**: i badge dei segnalini si aggiungono a ogni ridisegno e restano anche quando la carta lascia il campo (`src/ui/duel/board.js:164`).
+- [ ] **Rivincita di un duello singolo con il side**: la rivincita di un duello singolo apre il side editor per "Game 1" (`src/ui/play.js:579`, `src/duel/series.js:17`).
+- [ ] **Evocazioni coperte dell'avversario con il nome**: il log e l'animazione mostrano il nome dei mostri che l'avversario Evoca Specialmente coperti (`src/ui/duel/view.js`, `src/ui/duel/describe.js`).
+- [ ] **Resa di entrambi durante il side deck**: se i due giocatori si arrendono insieme dal side deck, ognuno può vedere un risultato diverso (`src/ui/play.js`, messaggio `concede`).
 
 ### Combo Trainer
 - [ ] **Editor che torna in cima**: l'editor delle combo torna in cima alla combo ogni volta che si cancella un substep.
@@ -59,6 +84,14 @@ Nessun bug aperto.
 - [ ] **Schermate del deck senza deck builder**: ![alt text](image-5.png) alcune schermate che lavorano sul deck non usano il deck builder.
 - [ ] **Carte TCG segnate come OCG**: carte uscite sia in TCG sia in OCG (es. W:P Fancy Ball, Unchained Oni of Shyma) avevano il badge OCG e il nome tradotto dall'OCG, perché il database di ProjectIgnis non le ha ancora aggiornate. Ora, se per YGOPRODeck sono già uscite in TCG, diventano TCG+OCG con nome e testo ufficiali; i dati si rigenerano ogni giorno (1.0.56).
 - [ ] **Token di Helios nella ricerca**: le carte personalizzate con "Token look" comparivano cercando "token"; ora, come i Token veri, non compaiono nella ricerca e non entrano nel Deck, ma restano tra le carte collegate (1.0.44).
+- [ ] **Salvataggi falliti segnalati come riusciti**: Grave. Con lo spazio del browser pieno mazzi, combo, schede e board mostrano la conferma ma non sono salvati, e spariscono al ricaricamento (`src/deck/deck.js:211`).
+- [ ] **Due schede si sovrascrivono**: Grave. Salvare un mazzo o una combo in una scheda annulla le modifiche ad altri mazzi o combo fatte nell'altra: nessuno ascolta l'evento `storage` (`src/deck/deck.js:211`, `src/data/sync-store.js:55`).
+- [ ] **Modifiche perse accettando un invito**: accettando un invito o aprendo il link di un giocatore, il deck builder si chiude senza chiedere di salvare (`src/main.js:288`).
+- [ ] **Banlist personalizzata persa**: se il salvataggio fallisce, l'editor si chiude lo stesso e le modifiche si perdono senza avviso (`src/ui/banlists.js:136`).
+- [ ] **Side impossibile con il mazzo pieno**: con 15 carte nell'Extra e 15 nel Side non si può fare nessuno scambio tra i due (`src/ui/editor.js:1378`).
+- [ ] **No banlist non viene ricordato**: la scelta "No banlist" torna alla prima lista ufficiale e può far togliere dei preferiti (`src/ui/editor.js:635`, `src/ui/banlists.js:31`).
+- [ ] **Scorciatoie sul mazzo nascosto**: con un mazzo condiviso aperto, Ctrl+Z/C/V/S agiscono sull'editor sotto; nella raccolta carte Ctrl+Z non fa niente (`src/ui/editor.js:715`, `src/ui/deck-share.js:115`).
+- [ ] **Codice Omega che Helios non rilegge**: esportando un mazzo da draft con più di 15 carte nel Side, il codice viene rifiutato dall'importazione (`src/deck/deck.js:44`).
 
 ### Interfaccia
 - [ ] **Sito deployato bloccato su schermo vuoto**: dopo il deploy programmato del 13/12 la CDN di GitHub Pages serviva vuote le versioni compresse (gzip) di alcuni file JS/CSS e ygoweb.eu restava sullo sfondo (lo standalone invece andava); ripubblicare non bastava, perché i file avevano lo stesso nome. Ora ogni build mette i file in una cartella sua (assets/<id>/), così ogni deploy ha indirizzi nuovi (1.0.77).
@@ -68,6 +101,11 @@ Nessun bug aperto.
 - [ ] **Esc chiudeva anche le finestre sotto**: con due finestre aperte (o il deck builder aperto sopra una finestra) Esc le chiudeva tutte; ora chiude solo quella in cima.
 - [ ] **Spazio vuoto e colonne sbilanciate in Settings**: una scheda alta lasciava spazio vuoto sotto le vicine e le schede finivano quasi tutte in una colonna; ora ognuna va nella colonna più corta.
 - [ ] **Colore della deck box non applicato**: il colore scelto non arrivava alla scatola (le variabili CSS nello style venivano ignorate).
+- [ ] **Reset Settings cancella preferiti e preset**: la finestra dice che mazzi e dati non sono toccati, ma si perdono preferiti e impostazioni di gioco salvate (`src/ui/settings-page.js:1020`).
+- [ ] **Impostazioni annullate da un'altra scheda**: ogni modifica salva tutte le impostazioni della scheda: una rimasta aperta può riattivare, per esempio, Watch per gli amici (`src/data/settings.js:91`).
+- [ ] **Barra di scelta sopra le zone in landscape**: su mobile la barra copre le zone centrali delle Magie/Trappole (confermato in parte) (`src/styles/mobile.css:226`).
+- [ ] **Campo esterno che ferma il duello**: con un campo 3D importato senza animazioni di danno, il duello si interrompe al primo colpo (`src/field3d/field.js:182`).
+- [ ] **Scene di matchmaking non liberate**: ogni ricerca chiusa lascia in memoria il suo contesto WebGL (`src/ui/mm-scene.js:32`).
 
 ### Draft
 - [ ] **Draft bloccato dopo l'ultima pick**: il draft si ferma del tutto dopo l'ultima pick (trovato contro i bot; uscendo il draft appare ma non si riesce a rientrare). Non riprodotto né in locale né online: ora l'errore compare a schermo, il draft viene salvato e "Rejoin" apre il draft finito. Testare e mandare il messaggio d'errore se ricapita.
@@ -75,6 +113,104 @@ Nessun bug aperto.
 - [ ] **Tasto destro nel draft**: durante il draft il tasto destro offriva di uscire dalla pagina invece di aprire la carta cliccata in dettaglio; dopo la correzione scambiare la funzione dei due tasti per un'esperienza più coerente.
 - [ ] **More filters non scorre**: ![alt text](image-7.png) il pannello More filters non si può scorrere e appare tagliato di netto.
 - [ ] **Drag and drop delle rarità**: nel draft editor il drag and drop delle rarità delle carte singole smette di funzionare per rarità con molte carte (sulla cinquantina).
+- [ ] **Only here può cancellare l'unica copia**: Grave. Il backup del draft online non segnala mai se è fallito: scegliendo poi "Only here" si perde il draft (`src/net/tournament-store.js:116`, `src/ui/draft-online.js:340`).
+- [ ] **Creazione dei pacchetti in crash**: Grave. Quando una regola di esclusione viene saltata, la riga che la scrive nel log dà errore e i pacchetti non si creano (`src/draft/packs.js:79`).
+- [ ] **Formati salvati accorciati**: al ricaricamento un formato tiene solo 200 carte per sezione e 30 rarità, e il salvataggio successivo rende definitiva la perdita (`src/draft/format.js:163`).
+- [ ] **Serie molto lunghe ignorate**: un risultato con 10 o più vittorie (dal meglio di 19) non entra nella classifica del draft (`src/draft/tournament.js:30`).
+- [ ] **Draft su finestre desktop strette**: sotto i 900 px il dettaglio della carta si schiaccia e la raccolta viene tagliata (`src/styles/draft.css:164`).
+- [ ] **Carta doppia dopo due cadute**: raro. Se chi è rientrato in un draft online cade di nuovo subito dopo una scelta, una carta può finire in due mazzi (visto una volta nelle simulazioni) (`src/draft/net-draft.js`).
+
+### Online
+- [ ] **Lunga attesa dopo l'uscita dell'avversario**: se l'avversario chiude la scheda durante il side, l'altro resta su "Starting the rematch…" fino a 15 minuti (`src/ui/play.js:720`, `src/net/match.js:164`).
+- [ ] **No Deck building limits non funziona online**: l'opzione viene persa nell'invio delle impostazioni: i mazzi fuori limite, compresi quelli da draft, sono rifiutati (`src/net/guard.js:88`, `src/net/match.js:196`).
+- [ ] **Connessioni che sopravvivono a Back**: stanze e inviti manuali non si chiudono uscendo o allo scadere del tempo: una connessione in ritardo apre un duello sopra la schermata in cui ci si trova (`src/ui/play.js:760`).
+- [ ] **Doppia ricerca in Find a Duel**: con un doppio clic mentre la scena si carica partono due ricerche, e la prima non si può più chiudere (`src/ui/play.js:1022`).
+- [ ] **Dati iniziali troppo grandi**: carte personalizzate, sleeve, gemme, disegno del Moai e banlist personalizzata insieme possono superare il limite del messaggio iniziale, e la partita non parte (`src/net/match.js:196`, `src/data/custom-cards.js:287`).
+- [ ] **Fotocamera e microfono accesi dopo la chiusura**: se il permesso arriva dopo aver chiuso New profile (o annullato), fotocamera e microfono restano attivi fino al ricaricamento (`src/ui/random-seed.js:92`, `src/net/trng.js:249`).
+
+### Tornei
+- [ ] **Un ritiro dopo il taglio rifà il tabellone**: Grave. Le teste di serie si ricalcolano a ogni ritiro: se un giocatore del top cut preme Drop, le partite già giocate vengono assegnate ad altri e può cambiare il campione (`src/tour/logic.js:316`).
+- [ ] **Rivincita che sostituisce il risultato**: dopo una partita di torneo finita, una rivincita accettata da entrambi ne sostituisce il risultato (`src/ui/tournaments.js:555`, `src/ui/play.js:579`).
+- [ ] **Pareggio in una partita singola**: un duello di torneo al meglio di uno finito in pareggio diventa una sconfitta per chi esce per primo (`src/ui/play.js:588`, `src/duel/session.js:429`).
+- [ ] **Partita iniziata a tempo scaduto**: nella svizzera la scadenza del turno non si ricontrolla dopo il side: può partire un'altra partita a tempo finito (`src/ui/tournaments.js:553`, `src/ui/play.js:515`).
+- [ ] **Correzione di un risultato precedente**: se cambia un risultato già accettato, il punteggio della partita successiva viene riletto con un avversario che non l'ha giocata (`src/net/tcg-tour.js:211`).
+- [ ] **Spareggi con arrotondamenti**: due OMW uguali possono risultare diversi per l'arrotondamento, e il secondo spareggio viene saltato (`src/tour/logic.js:110`).
+- [ ] **Bye assegnato male dopo un ritiro**: negli abbinamenti gli avversari ritirati non contano negli spareggi: può cambiare chi riceve il bye (`src/tour/logic.js:129`).
+- [ ] **Ritirato abbinato nel turno nuovo**: se il turno successivo comincia mentre un giocatore conferma il ritiro, viene abbinato lo stesso senza una resa registrata (`src/ui/tournaments.js:439`, `src/net/tcg-tour.js:163`).
+- [ ] **Cambio di mazzo a cavallo della partenza**: se il torneo parte mentre si sceglie il mazzo, l'iscrizione valida viene sostituita da una scartata e tutte le partite falliscono il controllo (`src/ui/tournaments.js:291`, `src/net/tcg-tour.js:135`).
+- [ ] **Side non valido accettato da Ready**: il side editor accetta divisioni non valide (es. 41 carte nel Main): l'avversario le rifiuta e la partita si chiude (`src/ui/editor.js:1012`, `src/net/tcg-tour.js:75`).
+
+### Replay
+- [ ] **Replay cancellati con lo spazio pieno**: se un salvataggio fallisce, la lista in memoria viene comunque ridotta: il salvataggio successivo cancella l'archivio (`src/data/replays.js:31`).
+- [ ] **Replay persi con due schede**: una scheda aperta da prima riscrive la lista e perde i replay salvati nell'altra (`src/data/replays.js:17`).
+- [ ] **Pausa che ripete una mossa**: mettendo in pausa mentre il motore risponde, la stessa mossa viene inviata due volte (`src/ui/replay.js:263`).
+- [ ] **Comandi attivi durante l'analisi iniziale**: usare i comandi del replay mentre viene ancora analizzato può riavviare il motore a metà (`src/ui/replay.js:179`).
+- [ ] **Previous action e Next turn bloccati**: in certi punti i due pulsanti restano sulla stessa posizione (`src/duel/duel-stats.js:95`, `src/ui/replay.js:306`).
+- [ ] **Registrazione dello schermo che resta attiva**: uscendo da un replay video durante la preparazione, la cattura dello schermo continua (`src/ui/replay.js:421`, `src/ui/video-capture.js:59`).
+- [ ] **Stop recording non cliccabile**: durante la riproduzione automatica del video il pulsante è visibile ma non riceve i clic (`src/styles/duel.css:610`).
+
+### Trainer e combo
+- [ ] **Esc nel deck builder butta via la combo**: Grave. Esc nel deck builder aperto da una combo chiude anche l'editor della combo: le modifiche si perdono e uno strato invisibile blocca ogni clic fino al ricaricamento (`src/ui/combos.js:1363`, `src/ui/modal.js:44`).
+- [ ] **Auto-play bloccato dopo un'interruzione**: dopo una hand trap programmata Auto-play resta bloccato mentre il duello aspetta una mossa manuale: si può solo uscire (`src/duel/trainer.js:603`, `src/ui/combos.js:1626`).
+- [ ] **Strict rifiuta una scelta obbligata**: se c'è una sola catena obbligatoria, Strict la rifiuta e la richiede all'infinito (`src/duel/trainer.js:484`).
+- [ ] **Materiale tolto registrato di nuovo**: togliendo un materiale che non è l'ultimo scelto si registra una scelta in più, che poi non si può ripetere (`src/duel/trainer.js:837`).
+- [ ] **Auto-play attiva l'effetto sbagliato**: se l'effetto registrato non è disponibile, ne attiva un altro della stessa carta e segna il passo come fatto (`src/duel/trainer.js:241`).
+- [ ] **Keep only the cards used toglie carte necessarie**: una carta usata nella combo viene tolta dalla lista se ce l'ha anche l'avversario (`src/duel/trainer.js:1104`).
+- [ ] **Hand trap non spostata con il passo**: trascinando un passo, la hand trap programmata resta sul vecchio numero (`src/ui/combos.js:700`).
+- [ ] **Una combo malformata rompe Spreadsheets**: un codice importato con una scelta non valida viene accettato e impedisce di aprire la scheda (`src/duel/trainer.js:941`).
+- [ ] **Trainer 2D: pausa senza ritorno**: chiudendo il pannello durante la pausa non si può più riprendere con mouse o tocco (`src/styles/duel.css:21`).
+
+### Carte personalizzate
+- [ ] **Originale sovrascritto da una copia vecchia**: Grave. Dopo un replay o un duello con una propria carta, l'editor apre la copia della sessione e la salva sopra l'originale: note, immagine e script si perdono, anche nel backup (`src/data/custom-cards.js:172`, `src/ui/custom-cards.js:77`).
+- [ ] **Una modifica più recente viene sovrascritta**: aprire una carta mentre arriva la sincronizzazione da un altro dispositivo salva sopra la versione nuova, o ripristina una carta cancellata (`src/ui/custom-cards.js:361`).
+- [ ] **Autosave conferma testo non salvato**: quello che si scrive mentre un salvataggio è in corso risulta salvato, ma non lo è fino alla modifica successiva (`src/ui/custom-cards.js:62`).
+- [ ] **Script cancellato dall'AI**: togliendo "Write the Lua script too" in una modifica con l'AI, lo script scritto a mano viene sostituito (`src/ui/ai-card.js:214`).
+- [ ] **Versioni diverse della stessa carta**: dopo un duello o un replay due giocatori con versioni diverse dello stesso codice possono usare dati diversi (`src/net/match.js:154`).
+- [ ] **Importazione annullata subito**: importando una carta già aperta nell'editor, compare la conferma ma torna la versione di prima (`src/ui/custom-cards.js:524`).
+- [ ] **Note private nei codici condivisi**: il codice di condivisione contiene anche le note indicate come private (`src/ui/custom-cards.js:510`, `src/data/custom-cards.js:325`).
+- [ ] **Check script non vede gli errori**: errori veri del motore (es. parametri sbagliati) risultano "loaded without errors" (`src/ui/script-editor.js:366`).
+- [ ] **Script lunghi tagliati**: uno script oltre 32.000 caratteri viene tagliato, ma compare "Saved" (`src/ui/script-editor.js:41`).
+- [ ] **Carte più recenti sostituite dopo una lettura incompleta**: se un relay non risponde, la sincronizzazione può pubblicare una copia vecchia sopra quella nuova, com'era per amici e mazzi (`src/net/custom-cards-sync.js`).
+
+### Amici, profilo e classifica
+- [ ] **Lista amici svuotata su un browser nuovo**: Grave. Se arriva un messaggio prima della prima sincronizzazione, la lista vuota viene pubblicata sopra quella vera (`src/net/social.js:80`, `src/net/social.js:112`).
+- [ ] **Amicizia che resta in attesa**: se entrambi si aggiungono senza aver ricevuto la richiesta dell'altro, chi aggiunge per secondo resta "pending" (`src/net/social.js:226`).
+- [ ] **Mazzi vecchi sopra quelli nuovi**: se la lettura del backup è incompleta, un browser rimasto indietro sostituisce la copia più recente (`src/net/profile-sync.js:128`).
+- [ ] **Backup rovinato da un caricamento interrotto**: un invio in più parti lasciato a metà rende illeggibile il backup precedente (`src/net/profile-sync.js:212`).
+- [ ] **Ritorno a una versione precedente ignorato**: riportare un mazzo esattamente com'era prima di un ripristino mostra "Deck saved", ma la modifica viene scartata (`src/data/sync-store.js:55`, `src/net/profile-sync.js:103`).
+- [ ] **Scheda pubblica svuotata**: se la lettura della propria scheda fallisce, può essere pubblicata una scheda vuota sopra quella esistente (`src/net/public-profile.js:139`).
+- [ ] **Un browser vecchio annulla le modifiche alla scheda**: all'avvio ripubblica i propri valori, compresi i mazzi nascosti altrove (`src/net/public-profile.js:234`).
+- [ ] **Mazzi aggiornati assenti nella scelta per la scheda**: un mazzo modificato con lo stesso nome e numero di carte non si può scegliere di nuovo (`src/ui/settings-page.js:198`).
+- [ ] **Partite classificate senza doppia firma**: nelle serie classificate le partite non finali perdono lo scambio delle firme e risultano come abbandoni (`src/net/match.js:68`, `src/net/elo.js:203`).
+- [ ] **Risultato valido scartato**: se un relay manda dopo una copia danneggiata, la partita valida sparisce dalla classifica (`src/net/elo.js:118`).
+- [ ] **Partite vecchie fuori dalla classifica**: la classifica fa una sola richiesta da 5000 eventi, senza pagine: oltre il limite del relay si perdono partite e titoli (`src/net/elo.js:101`).
+
+### Strumenti
+- [ ] **npm run feature annulla modifiche recenti**: spostare una voce riscrive il file letto all'avvio e perde le modifiche salvate nel frattempo (`scripts/feature.mjs:21`).
+
+### Sicurezza e controlli
+- [ ] **Risposta vuota che ferma il duello**: Grave. Un `resp` con `response: null` supera il controllo dei messaggi e fa andare in errore il motore: il duello non finisce più, il timer non protegge e in classificata chi lo riceve può solo uscire, firmando la propria sconfitta (`src/net/guard.js:37`, `src/duel/session.js:537`).
+- [ ] **timeup accettato senza limite di tempo**: Grave. Un messaggio `timeup` dell'avversario chiude durante il side anche una serie senza tempo massimo, e il punteggio parziale viene registrato come risultato (`src/net/match.js:49`, `src/ui/play.js:515`).
+- [ ] **Abbandono dichiarato con una sola firma**: Grave. Per la classifica basta la firma di chi lo dichiara. Chi stacca la rete prima di perdere può trasformare la sconfitta in vittoria, anche con il client normale (`src/net/elo.js:267`). Corretto in parte: chi dichiara l'abbandono non guadagna più punti, chi è sparito li perde. Senza un server non si può provare chi si è staccato davvero.
+- [ ] **Partite diverse con lo stesso id**: Grave. La classifica raggruppa i risultati solo per id della partita: due chiavi qualsiasi che ne riusano uno possono far sparire la partita vera (`src/net/elo.js:272`).
+- [ ] **Identità non firmata nella stanza del torneo**: Grave. Il messaggio `here` dichiara una chiave senza provarla: un altro partecipante può spacciarsi per l'avversario e farsi mandare la decklist riservata (`src/net/tcg-tour.js:385`).
+- [ ] **Carte non draftate con Ctrl+V nel side**: Grave. Nel side di un draft Ctrl+V incolla anche carte che non sono nel pool, e nessun controllo successivo le ferma (`src/ui/editor.js:764`).
+- [ ] **Pool chiusi pubblicati in chiaro**: Grave. Con "Closed pool" i pick e poi il mazzo finiscono lo stesso sui relay, in chiaro e con la chiave del giocatore: gli altri al tavolo possono leggerli (`src/ui/draft-table.js:44`).
+- [ ] **Chiave di presenza non valida che blocca l'avvio**: Grave. Se un amico manda come chiave di presenza un valore fuori dalla curva (tutti zeri o tutti `f`), viene salvata e a ogni avvio l'app resta sulla schermata di caricamento (`src/net/social.js:228`).
+- [ ] **Pacchetti del vicino leggibili nel draft online**: la copia di sicurezza dei pacchetti va in chiaro al client di un altro giocatore, che può leggerli (`src/draft/net-draft.js:137`). Corretto: la copia è cifrata e la chiave va agli altri computer. Con due soli computer non si manda nessuna copia: chi resta continua con quello che ha visto e chi rientra dallo stesso browser riprende le sue carte (da un altro browser riceve carte a caso al loro posto).
+- [ ] **Orario delle partite scelto da chi pubblica**: il limite di cinque partite al giorno e l'ordine della classifica usano la data scritta nell'evento (`src/net/elo.js:265`). Corretto: il limite non usa più la data. Contro lo stesso avversario le prime 5 partite valgono piene, poi ognuna la metà della precedente; il valore risale giocando con altri. La data decide solo l'ordine.
+- [ ] **Attesa del risultato singolo saltata**: i 10 minuti per contestare un risultato di torneo partono dalla data scritta da chi lo manda: con una data vecchia vale subito (`src/net/tcg-tour.js:219`). Corretto: chi apre il torneo dopo accetta subito un risultato solo se un altro partecipante l'aveva già visto da 10 minuti (o se il turno svizzero dopo è già stato giocato), altrimenti i 10 minuti partono da quando lo apre.
+- [ ] **Password TURN negli inviti manuali**: il codice di invito contiene nome utente e password del server TURN personalizzato (`src/net/signaling.js:155`).
+- [ ] **Attributi HTML nelle note delle carte**: il Markdown delle note permette di inserire attributi HTML in un link. Nella build la CSP blocca gli script (`src/ui/markdown.js:11`, `src/ui/custom-cards.js:285`).
+- [ ] **Campo 3D con troppe particelle**: un pacchetto con conteggi enormi blocca la pagina (`src/field3d/particles.js:243`).
+
+### Tornei a premi
+- [ ] **Compenso dell'arbitro mai pagato**: Grave. L'indirizzo dell'arbitro si pubblica con un tag che nessuno scarica: la sua parte finisce ai vincitori (`src/prize/escrow-run.js:156`, `src/prize/escrow-run.js:103`).
+- [ ] **Un'iscrizione mancante sposta i premi**: Grave. Se manca l'indirizzo di un piazzato, la lista si accorcia e il secondo riceve la quota del primo (`src/prize/escrow.js:322`).
+- [ ] **Annullamento ignorato a torneo finito**: Grave. Se dopo l'annullamento arriva l'ultimo risultato, i rimborsi tornano a essere pagamenti dei premi (`src/prize/escrow.js:383`).
+- [ ] **Pagamento non ritentato**: Grave. L'ultima firma viene segnata come fatta prima dell'invio: se l'invio fallisce non si riprova più (`src/prize/escrow.js:265`).
+- [ ] **Punteggi diversi di due arbitri**: se due arbitri mandano risultati diversi nello stesso secondo, i client possono scegliere campioni diversi (`src/net/tcg-tour.js:152`).
+- [ ] **Arbitri che si aspettano a vicenda**: Grave. Chi firma si sceglie dai record ricevuti: se due arbitri ne hanno di diversi, possono aspettarsi per sempre e il deposito resta non pagato (`src/prize/escrow.js`, `chain`).
 
 ---
 

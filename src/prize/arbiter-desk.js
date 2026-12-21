@@ -100,6 +100,9 @@ class Forfeit extends Error {
   }
 }
 
+/** Tempo del turno finito mentre si preparava un altro duello (Side Deck): la partita si chiude col punteggio. */
+class RoundOver extends Error {}
+
 export class ArbiterMatch {
   constructor({ code, room, m, saved }) {
     this.code = code;
@@ -180,6 +183,7 @@ export class ArbiterMatch {
         link.send({ t: "a-reject", reason: errs.slice(0, 6).join("\n") });
         continue;
       }
+      if (this.game && this.timeUp()) throw new RoundOver("round");
       return h;
     }
     throw new Forfeit(i, "away");
@@ -275,6 +279,7 @@ export class ArbiterMatch {
         } catch (e) {
           this.resuming = false;
           if (e instanceof Forfeit) throw e;
+          if (e instanceof RoundOver) break;
           // Duello non partito (collegamento caduto durante l'accordo): si riprova.
           if (!duel.started && retries++ < 5) {
             console.warn("arbiter: game setup failed, retrying:", e.message);
@@ -309,7 +314,12 @@ export class ArbiterMatch {
       this.players.forEach((p, i) => p.link?.send({ t: "end", id: `${this.m.id}:${this.game}`, winner: null, why: e.message, match: true, over: true, won: i !== e.who, score: [this.wins[i], this.wins[1 - i]], games: this.gamesFor(i, this.games) }));
     }
     this.done = true;
-    await this.room.publish({ type: "result", id: this.m.id, wins: this.wins, ...(why ? { why } : {}) });
+    // Torneo annullato durante la partita: niente risultati dopo l'annullamento (la quota torna ai giocatori).
+    if (this.tour?.cancel) {
+      setTimeout(() => this.players.forEach((p) => p.link?.close()), 60000);
+      return null;
+    }
+    await this.room.publish({ type: "result", id: this.m.id, vs: [this.m.a, this.m.b], wins: this.wins, ...(why ? { why } : {}) });
     await this.save(null, true);
     setTimeout(() => this.players.forEach((p) => p.link?.close()), 60000);
     return this.wins;
@@ -327,6 +337,7 @@ export async function deskMessage(code, room, msg, pk) {
   const tour = room.tour;
   const arbiters = tour?.arbiters?.list.map((a) => a.pk) ?? [];
   if (!arbiters.includes(me())) return;
+  if (tour.cancel && !tour.state?.done) return room.sendTo(pk, { t: "arb-no", id: msg.id, why: "the tournament was cancelled" });
   const m = currentMatch(tour, pk);
   if (!m || m.id !== msg.id) return room.sendTo(pk, { t: "arb-no", id: msg.id, why: "this is not your current Match" });
   const desk = deskOf(code);

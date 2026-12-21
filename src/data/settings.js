@@ -51,6 +51,7 @@ const DEFAULTS = {
   fieldsUrl: "", // cartella dei campi 3D su un sito esterno (vedi src/data/fields3d.js); vuoto = VITE_FIELDS_URL
   field3d: "helios", // campo 3D del duello: "" (campo 2D), "random" o l'id di un campo ("helios", "helios-sole" o es. "Mat_001")
   field3dFx: true, // campo 3D: particelle e bagliore
+  graphics: "auto", // qualità grafica del duello: "auto" (si adatta al dispositivo), "high", "balanced" o "low" (field3d/quality.js)
   field3dTilt: false, // campo 3D: nel duello inclinato come in Master Duel (altrimenti visto dall'alto)
   pendulumIcon: null, // figura per le gemme delle zone Pendulum (data URL PNG con trasparenza)
   moai: null, // aspetto del proprio Moai sul campo 3D: { stone, eyes, flame, shape, drawing } (src/data/moai.js)
@@ -88,11 +89,53 @@ const DEFAULTS = {
   editorFilters: true, // editor: filtri della ricerca aperti (false = ridotti per avere più spazio per la lista)
 };
 
+// Impostazioni che sono dati del giocatore (quello che ha creato, raccolto o registrato): "Reset Settings" non le tocca.
+const USER_DATA = [
+  "name", "username", "usernameWallet", "usernameNumber", "usernameAsked", "avatar", "bio", "cardDecks",
+  "bookmarks", "bookmarksSeeded", "gamePresets", "editorHistory", "deckBanlists", "hiddenBaseDecks", "lastDeck",
+  "sleeve", "pendulumIcon", "moai", "xmrBirthdays", "xmrPrizePayout",
+];
+
+let savedText = null; // testo salvato già letto: se cambia, l'ha scritto un'altra scheda
 let current = load();
+
+/** Quello che c'è salvato adesso, così com'è ({} se manca o non si legge). */
+function readSaved() {
+  try {
+    const v = JSON.parse(localStorage.getItem(KEY) || "{}");
+    return v && typeof v === "object" ? v : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeSaved(saved) {
+  try {
+    const text = JSON.stringify(saved);
+    localStorage.setItem(KEY, text);
+    savedText = text;
+  } catch {
+    /* storage non disponibile */
+  }
+}
+
+// Impostazioni cambiate in un'altra scheda: valgono subito anche qui.
+function refresh() {
+  try {
+    if (localStorage.getItem(KEY) !== savedText) current = load();
+  } catch {
+    /* storage non disponibile */
+  }
+}
+if (typeof addEventListener === "function" && typeof document !== "undefined") {
+  addEventListener("storage", (e) => (e.key === KEY || e.key === null) && refresh());
+  document.addEventListener("visibilitychange", () => !document.hidden && refresh());
+}
 
 function load() {
   try {
-    const saved = JSON.parse(localStorage.getItem(KEY) || "{}");
+    savedText = localStorage.getItem(KEY);
+    const saved = JSON.parse(savedText || "{}");
     // Impostazioni salvate prima della scelta del TURN: chi aveva già un suo server continua a usarlo.
     if (!saved.turnMode && saved.turnUrl) saved.turnMode = "custom";
     // I relay Nostr sono il predefinito delle stanze: vale anche per chi aveva il vecchio predefinito salvato
@@ -122,21 +165,22 @@ export const settings = new Proxy(
 
 /** Imposta senza avvisare il backup sul profilo (per i valori che arrivano da lì). */
 export function setSettingRaw(k, v) {
+  refresh();
   current[k] = v;
-  try {
-    localStorage.setItem(KEY, JSON.stringify(current));
-  } catch {
-    /* storage non disponibile */
-  }
+  // Solo la chiave cambiata, sopra quello che c'è salvato adesso: riscrivendole tutte, una scheda rimasta aperta
+  // annullava le modifiche fatte nelle altre.
+  const saved = { ...readSaved(), [k]: v };
+  // Senza la scelta del TURN un turnUrl salvato vale come "custom" (vedi load): si salva sempre anche quella.
+  saved.turnMode ??= current.turnMode;
+  writeSaved(saved);
 }
 
+/** Impostazioni ai valori predefiniti; i dati del giocatore (USER_DATA) restano. */
 export function resetSettings() {
-  current = { ...DEFAULTS };
-  try {
-    localStorage.removeItem(KEY);
-  } catch {
-    /* ignore */
-  }
+  refresh();
+  const kept = Object.fromEntries(USER_DATA.filter((k) => k in current).map((k) => [k, current[k]]));
+  current = { ...DEFAULTS, ...kept };
+  writeSaved(kept);
 }
 
 // TURN predefinito del sito ("cloudflare" nelle impostazioni), scelto al momento della build

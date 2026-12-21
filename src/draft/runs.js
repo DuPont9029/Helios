@@ -9,7 +9,7 @@ import { newId, deckLimits } from "./format.js";
 import { poolCards } from "./table.js";
 import { seededRandom } from "./packs.js";
 import { tourState, outSeats, pairId } from "./tournament.js";
-import { mergeForSave, forgetItems } from "../data/sync-store.js";
+import { mergeForSave, forgetItems, storeFailed } from "../data/sync-store.js";
 
 const KEY = "ygoweb.draftRuns";
 export const DRAFT_DECK = { minMain: 30, maxExtra: 15 };
@@ -35,9 +35,16 @@ const storedRuns = () => {
 };
 
 // quelli già salvati che mancano restano (si cancella con deleteRun): vedi data/sync-store.js
-function saveRuns(list) {
-  writeRunsRaw(mergeForSave("run", storedRuns(), list));
-}
+// (se non riesce il giocatore è avvisato e l'errore passa a chi chiama, che così non dice "salvato")
+const orWarn = (fn) => {
+  try {
+    fn();
+  } catch (e) {
+    storeFailed("draft", e);
+    throw e;
+  }
+};
+const saveRuns = (list) => orWarn(() => mergeForSave("run", storedRuns(), list, writeRunsRaw));
 
 /** Scrive i draft giocati così come sono (ripristino dal backup del profilo). */
 export function writeRunsRaw(list) {
@@ -54,8 +61,8 @@ export function storeRun(run) {
 }
 
 export function deleteRun(id) {
+  orWarn(() => writeRunsRaw(storedRuns().filter((r) => r.id !== id)));
   forgetItems("run", [id]);
-  saveRuns(loadRuns().filter((r) => r.id !== id));
 }
 
 /** Draft finito: un run con i pool dei posti (dal tavolo) e il mio mazzo di partenza (tutto nel sideboard). */
@@ -124,18 +131,23 @@ export function draftDeckErrors(deck, binder, limits = DRAFT_DECK) {
   const wrongExtra = deck.extra.filter((c) => !isExtraDeckCard(getCard(c)));
   if (wrongMain.length) errs.push(`Extra Deck monsters in the Main Deck: ${[...new Set(wrongMain)].map((c) => getCard(c)?.name).join(", ")}.`);
   if (wrongExtra.length) errs.push(`Main Deck cards in the Extra Deck: ${[...new Set(wrongExtra)].map((c) => getCard(c)?.name).join(", ")}.`);
-  // Solo carte del pool, nel numero draftato.
+  return [...errs, ...poolErrors(deck, binder)];
+}
+
+/** Solo carte del pool, nel numero draftato. */
+function poolErrors(deck, binder) {
+  const errs = [];
   // Per carta base: un artwork alternativo scelto nel deck builder è la stessa carta del pool.
   const { main, extra } = poolCards(binder);
   const have = count([...main, ...extra].map(artBase));
-  const used = count([...deck.main, ...deck.extra, ...deck.side].map(artBase));
+  const used = count([...deck.main, ...deck.extra, ...(deck.side ?? [])].map(artBase));
   for (const [c, n] of used) if (n > (have.get(c) ?? 0)) errs.push(`${getCard(c)?.name ?? c}: ${n} copies used, ${have.get(c) ?? 0} drafted.`);
   return errs;
 }
 
-/** Side tra i duelli: stesse carte del mazzo bloccato, Main ed Extra Deck della stessa dimensione. */
-export function sideErrors(deck, locked) {
-  const errs = [];
+/** Side tra i duelli: solo carte del pool, Main ed Extra Deck della stessa dimensione del mazzo bloccato. */
+export function sideErrors(deck, locked, binder) {
+  const errs = poolErrors(deck, binder);
   if (deck.main.length !== locked.main.length) errs.push(`The Main Deck must stay at ${locked.main.length} cards (now ${deck.main.length}).`);
   if (deck.extra.length !== locked.extra.length) errs.push(`The Extra Deck must stay at ${locked.extra.length} cards (now ${deck.extra.length}).`);
   return errs;

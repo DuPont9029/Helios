@@ -11,6 +11,7 @@ import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 import { Field } from "./field.js";
 import { HeliosField } from "./helios-field.js";
 import { Moai, PET } from "./moai.js";
+import { Governor, LEVELS } from "./quality.js";
 
 // Centro delle zone mostri extra (x) nel campo 3D: dà la scala tra unità del campo e pixel della griglia.
 const EMZ_X = 8.55;
@@ -29,6 +30,7 @@ const PET_MIN_FIT = 0.45;
 const PET_PORTRAIT_X = 20;
 const PET_PORTRAIT_Z = 37;
 const PET_PORTRAIT_FIT = 0.75;
+const PET_IDLE_MS = 100; // Moai a riposo: ridisegnati ogni tanto (respirano appena), a ogni fotogramma solo se sparano
 const PET_COOLDOWN = 1500; // ms tra un colpo e l'altro del proprio Moai
 // Altezza dei supporti di Deck ed Extra Deck nei campi di Master Duel (misurata: piatti, a 1.46 in quasi tutti).
 const PILE_HEIGHT = 1.46;
@@ -40,10 +42,22 @@ const CARD_THICK = 0.06;
 // Extra Deck in basso a sinistra; quelli dell'avversario negli angoli opposti in alto.
 const PILE_CORNERS = { deck: [[-1, -1], [1, 1]], extra: [[1, -1], [-1, 1]] };
 
+/** Indizi sul dispositivo per il livello di partenza (guessLevel in quality.js). */
+function deviceHint(renderer) {
+  const gl = renderer.getContext();
+  const info = gl.getExtension("WEBGL_debug_renderer_info");
+  return {
+    cores: navigator.hardwareConcurrency || undefined,
+    memory: navigator.deviceMemory || undefined,
+    gpu: String(gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER) ?? ""),
+  };
+}
+
 export class FieldStage {
   /**
    * @param host elemento in cui disegnare (la tela riempie tutto l'elemento)
-   * @param opts { fx: particelle + bagliore, tilt: gradi di inclinazione del campo nel duello (0 = dall'alto) }
+   * @param opts { fx: particelle + bagliore, tilt: gradi di inclinazione del campo nel duello (0 = dall'alto),
+   *   quality: "auto" o un livello fisso (QUALITY in quality.js), onLevel(livello di LEVELS) a ogni cambio }
    */
   constructor(host, opts = {}) {
     this.host = host;
@@ -52,7 +66,8 @@ export class FieldStage {
     this.canvas = document.createElement("canvas");
     this.canvas.className = "field3d-canvas";
     host.prepend(this.canvas);
-    this.renderer = new THREE.WebGLRenderer({ canvas: this.canvas, antialias: true, powerPreference: "high-performance" });
+    // Con il bagliore la scena si disegna su una tela interna: l'antialias di questa costerebbe senza vedersi.
+    this.renderer = new THREE.WebGLRenderer({ canvas: this.canvas, antialias: !this.fx, powerPreference: "high-performance" });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.NoToneMapping;
     this.scene = new THREE.Scene();
@@ -72,8 +87,13 @@ export class FieldStage {
     const petSun = new THREE.DirectionalLight(0xffffff, 1.6);
     petSun.position.set(-20, 60, -30);
     this.petScene.add(petSun);
-    this.composer.addPass(new UnrealBloomPass(new THREE.Vector2(256, 256), 0.5, 0.4, 1.0));
+    this.bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.5, 0.4, 1.0);
+    this.composer.addPass(this.bloom);
     this.composer.addPass(new OutputPass());
+    this.governor = new Governor(opts.quality, deviceHint(this.renderer));
+    this.onLevel = opts.onLevel;
+    this.onLevel?.(this.level);
+    this.lastTick = this.lastDraw = this.lastPets = 0;
     this.field = null;
     this.anchors = null;
     this.stage = [0, 0]; // fase di danneggiamento del campo per lato (0 = intatto)
@@ -87,6 +107,28 @@ export class FieldStage {
     window.addEventListener("resize", this.onResize);
     this.frame = this.frame.bind(this);
     requestAnimationFrame(this.frame);
+  }
+
+  /** Livello di qualità in uso (LEVELS in quality.js). */
+  get level() {
+    return LEVELS[this.governor.level];
+  }
+
+  /** Bagliore: se l'utente lo vuole e il livello lo prevede. */
+  get glow() {
+    return this.fx && this.level.bloom > 0;
+  }
+
+  /** Risoluzione delle tele: densità dello schermo fino al massimo del livello di qualità. */
+  setResolution(w, hgt, density) {
+    const ratio = Math.min(this.level.ratio, density);
+    this.renderer.setPixelRatio(ratio);
+    this.renderer.setSize(w, hgt, false);
+    if (!this.glow) return;
+    this.composer.setPixelRatio(ratio);
+    this.composer.setSize(w, hgt);
+    // Il bagliore è sfocato comunque: a metà risoluzione è quasi uguale e costa molto meno.
+    if (this.level.bloom < 1) this.bloom.setSize(w * ratio * this.level.bloom, hgt * ratio * this.level.bloom);
   }
 
   async load(base, id, sides = ["near", "far"]) {
@@ -140,10 +182,7 @@ export class FieldStage {
     const w = this.canvas.clientWidth || box.width;
     const hgt = this.canvas.clientHeight || box.height;
     const zoom = box.width / w;
-    this.renderer.setPixelRatio(Math.min(2, (window.devicePixelRatio || 1) * zoom));
-    this.renderer.setSize(w, hgt, false);
-    this.composer.setPixelRatio(this.renderer.getPixelRatio());
-    this.composer.setSize(w, hgt);
+    this.setResolution(w, hgt, (window.devicePixelRatio || 1) * zoom);
     this.sizePets();
     // Telecamera perpendicolare al pavimento (y = 0): il pavimento si proietta senza deformazioni,
     // le decorazioni in rilievo mantengono un po' di profondità.
@@ -215,6 +254,7 @@ export class FieldStage {
     if (!this.petRenderer) return;
     this.petRenderer.setPixelRatio(this.renderer.getPixelRatio());
     this.petRenderer.setSize(this.canvas.clientWidth, this.canvas.clientHeight, false);
+    this.lastPets = 0; // ridimensionata, la tela è vuota: si ridisegna subito
   }
 
   /** Fa sparare il Moai del lato `side` (0 = mio, 1 = dell'avversario). */
@@ -471,10 +511,7 @@ export class FieldStage {
       const w = this.canvas.clientWidth;
       const hgt = this.canvas.clientHeight;
       if (!w || !hgt) return;
-      this.renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
-      this.renderer.setSize(w, hgt, false);
-      this.composer.setPixelRatio(this.renderer.getPixelRatio());
-      this.composer.setSize(w, hgt);
+      this.setResolution(w, hgt, window.devicePixelRatio || 1);
       this.camera.aspect = w / hgt;
       this.camera.up.set(0, 1, 0);
       this.camera.position.set(0, 82, -62);
@@ -489,8 +526,17 @@ export class FieldStage {
   damage(side, lp, startLP) {
     if (!this.field) return;
     const name = side === 0 ? "near" : "far";
-    this.field.trigger(HIT, name);
+    this.safely(() => this.field.trigger(HIT, name));
     this.syncLP(side, lp, startLP);
+  }
+
+  /** Le animazioni del campo sono solo decorazione: un file importato con qualcosa che manca non ferma il duello. */
+  safely(fn) {
+    try {
+      fn();
+    } catch (e) {
+      console.warn("3D field animation", e);
+    }
   }
 
   /** Porta il danneggiamento del lato alla fase dei suoi LP (dopo un ripristino del duello torna intatto). */
@@ -500,14 +546,14 @@ export class FieldStage {
     const k = lp / (startLP || 8000);
     const want = lp <= 0 ? 4 : k <= 0.25 ? 3 : k <= 0.5 ? 2 : k <= 0.75 ? 1 : 0;
     if (want < this.stage[side]) {
-      for (const s of this.field.sides) if (s.name === name) s.resetPhases();
+      for (const s of this.field.sides) if (s.name === name) this.safely(() => s.resetPhases());
       this.stage[side] = 0;
     }
     // Una fase alla volta: ogni transizione ha la sua animazione.
     let delay = 0;
     while (this.stage[side] < want) {
       const label = BREAK[this.stage[side]++];
-      this.later(delay, () => this.field?.trigger(label, name));
+      this.later(delay, () => this.safely(() => this.field?.trigger(label, name)));
       delay += 1400;
     }
   }
@@ -551,24 +597,50 @@ export class FieldStage {
     return !!best;
   }
 
-  frame() {
+  frame(now) {
     if (!this.alive) return;
     // Pagina chiusa (la tela non è più nel documento): si libera il contesto WebGL.
     if (this.canvas.isConnected) this.mounted = true;
     else if (this.mounted) return this.dispose();
     requestAnimationFrame(this.frame);
-    const dt = Math.min(this.clock.getDelta(), 1 / 15);
     if (!this.field || document.hidden) return;
+    const since = now - this.lastTick;
+    this.lastTick = now;
+    if (this.governor.tick(since)) {
+      this.align();
+      this.onLevel?.(this.level);
+    }
+    // Limite di fotogrammi dei livelli leggeri: il resto del tempo va a carte, animazioni e motore.
+    const { fps } = this.level;
+    if (fps && now - this.lastDraw < 1000 / fps - 4) return;
+    this.lastDraw = now;
+    const dt = Math.min(this.clock.getDelta(), 1 / 15);
     const b = this.logButton;
     if (b) {
       b.ringMat.color.setRGB(0.22, 0.78, 1).multiplyScalar(b.hover ? 2.4 : b.unread ? 1 : 0.7);
       b.group.scale.setScalar(b.hover ? 1.08 : 1);
     }
-    this.field.update(dt, { particles: this.fx, animations: true });
+    this.field.update(dt, { particles: this.fx && this.level.particles, animations: true });
     for (const m of this.pets?.list ?? []) m.update(dt);
-    if (this.fx) this.composer.render();
+    if (this.glow) this.composer.render();
     else this.renderer.render(this.scene, this.camera);
-    this.petRenderer?.render(this.petScene, this.camera);
+    this.drawPets(now);
+  }
+
+  /** Moai: tela a parte, ridisegnata solo quando serve e tolta dalla pagina quando non ci stanno. */
+  drawPets(now) {
+    const p = this.pets;
+    if (!p || !this.petRenderer) return;
+    const busy = p.list.some((m) => m.busy);
+    const shown = p.visible || busy;
+    if (shown !== p.shown) {
+      p.shown = shown;
+      this.petCanvas.style.display = shown ? "" : "none";
+      this.lastPets = 0;
+    }
+    if (!shown || (!busy && this.lastPets && now - this.lastPets < PET_IDLE_MS)) return;
+    this.lastPets = now;
+    this.petRenderer.render(this.petScene, this.camera);
   }
 
   dispose() {

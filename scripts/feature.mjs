@@ -27,11 +27,19 @@ function load(w) {
 load(which);
 const scan = () => core.scan(lines);
 
-/** Sposta la voce nella sezione `to` e salva il file. */
+/**
+ * Sposta la voce nella sezione `to` e salva il file. Il file si rilegge adesso: può essere cambiato da quando è stato
+ * aperto (editor, Claude, un'altra CLI), e riscrivere quello letto all'avvio cancellava le modifiche.
+ * Restituisce "moved", "same" (è già lì) o "missing" (la voce non c'è più).
+ */
 function move(item, to) {
-  if (!core.move(lines, item, to)) return false;
+  load(which);
+  const same = scan().filter((it) => it.name === item.name && it.category === item.category);
+  const now = same.find((it) => it.section === item.section) ?? same[0] ?? find(item.name).find((it) => it.name === item.name);
+  if (!now) return "missing";
+  if (!core.move(lines, now, to)) return "same";
   writeFileSync(FILE, lines.join("\n"));
-  return true;
+  return "moved";
 }
 
 const find = (query) => scan().filter((it) => it.name.toLowerCase().includes(query.toLowerCase()));
@@ -54,8 +62,9 @@ if (cmd) {
     process.exit(1);
   }
   const it = found[0];
-  console.log(move(it, cmd) ? `"${it.name}": ${it.section} → ${cmd}` : `"${it.name}" è già in ${cmd}.`);
-  process.exit(0);
+  const done = move(it, cmd);
+  console.log(done === "moved" ? `"${it.name}": ${it.section} → ${cmd}` : done === "same" ? `"${it.name}" è già in ${cmd}.` : `"${it.name}" non c'è più nel file.`);
+  process.exit(done === "missing" ? 1 : 0);
 }
 
 // ------------------------------------------------------------------ interfaccia nel terminale
@@ -132,10 +141,11 @@ function onKey(key) {
   } else if (/^[123]$/.test(key) && list[sel]) {
     const it = list[sel];
     const to = KEYS[+key - 1];
-    if (move(it, to)) {
+    const done = move(it, to);
+    if (done === "moved") {
       msg = `${C[to]}"${it.name}": ${LABEL[it.section]} → ${LABEL[to]}${C.off}`;
       lastName = it.name;
-    } else msg = `${C.dim}"${it.name}" è già in ${LABEL[to]}.${C.off}`;
+    } else msg = `${C.dim}"${it.name}" ${done === "same" ? `è già in ${LABEL[to]}` : "non c'è più nel file"}.${C.off}`;
   } else if (key === "\x7f" || key === "\b") filter = filter.slice(0, -1);
   else if (key.length === 1 && key >= " ") {
     filter += key;

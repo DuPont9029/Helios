@@ -6,7 +6,7 @@
 // collegando il wallet del browser (net/web-wallet.js: OneKey, MetaMask… ne mostra indirizzo e saldo ETH).
 import { h, clear, icon } from "./dom.js";
 import { openModal, toast, confirmModal, promptModal } from "./modal.js";
-import { identity, importIdentity } from "../net/identity.js";
+import { identity, identitySaved, importIdentity } from "../net/identity.js";
 import { openKeyTag } from "./keytag.js";
 import { discoverWallets, connectWallet, restoreWallet, forgetWallet } from "../net/web-wallet.js";
 import { copyText } from "../net/clipboard.js";
@@ -83,7 +83,7 @@ export async function showWallets({ onProfile } = {}) {
   web.el.querySelector(".wallet-head").prepend(webIcon);
   web.el.querySelector(".wallet-coin").remove();
   const webName = web.el.querySelector(".wallet-name");
-  web.el.querySelector(".wallet-head").append(h("button.btn.small.ghost.wallet-off", { title: "Disconnect this wallet from Helios", onclick: async () => { await forgetWallet(); web.el.hidden = true; webOn = false; eth.el.hidden = !identity().seed; toast("Browser wallet disconnected"); } }, "Disconnect"));
+  web.el.querySelector(".wallet-head").append(h("button.btn.small.ghost.wallet-off", { title: "Disconnect this wallet from Helios", onclick: async () => { await forgetWallet(); web.el.hidden = true; webOn = false; eth.el.hidden = ethHidden(); toast("Browser wallet disconnected"); } }, "Disconnect"));
   const noSeed = h("p.muted.small", { hidden: true }, "This profile has no seed words (it was created before they existed): log in with your seed words or a KeyTag.");
 
   // ---- accesso: KeyTag o wallet del browser
@@ -106,11 +106,14 @@ export async function showWallets({ onProfile } = {}) {
     derive();
   }
 
-  // con un wallet del browser collegato l'Ethereum è il suo: il wallet ETH derivato dalle parole non si mostra
+  // con un wallet del browser collegato l'Ethereum è il suo: il wallet ETH derivato dalle parole si mostra solo se serve
+  // (ha degli ETH, o il saldo non si sa, o è quello dello username)
   let webOn = false;
+  let ethEmpty = false;
+  const ethHidden = () => !identity().seed || (webOn && ethEmpty && wallet?.eth.address.toLowerCase() !== (settings.usernameWallet || "").toLowerCase());
   function showWeb(w) {
     webOn = true;
-    eth.el.hidden = true;
+    eth.el.hidden = ethHidden();
     web.el.hidden = false;
     webName.textContent = w.name;
     webIcon.hidden = !w.icon;
@@ -220,7 +223,10 @@ export async function showWallets({ onProfile } = {}) {
     eth.status.textContent = "";
     try {
       const wei = await ethBalance(address);
-      if (wallet.eth.address === address) eth.amount.textContent = fmt(wei, 18);
+      if (wallet.eth.address !== address) return;
+      eth.amount.textContent = fmt(wei, 18);
+      ethEmpty = wei === 0n;
+      eth.el.hidden = ethHidden();
     } catch (e) {
       eth.amount.textContent = "—";
       eth.status.textContent = e.message;
@@ -295,15 +301,17 @@ export async function showWallets({ onProfile } = {}) {
   function derive() {
     const has = !!identity().seed;
     xmr.el.hidden = !has;
-    eth.el.hidden = !has || webOn;
+    ethEmpty = false;
     noSeed.hidden = has;
     advancedBtn && (advancedBtn.hidden = !has);
     if (!has) {
+      eth.el.hidden = true;
       ctrl?.abort();
       return;
     }
     const seed = bip39Seed(identity().seed, passphrase);
     wallet = { eth: ethAddresses(seed, 1)[0], xmr: moneroWallet(seed) };
+    eth.el.hidden = ethHidden();
     for (const [c, a] of [[eth, wallet.eth.address], [xmr, wallet.xmr.address]]) {
       c.addr.textContent = a;
       c.copy.onclick = () => copyText(a).then((ok) => toast(ok ? "Address copied" : "Copy failed"));
@@ -335,7 +343,7 @@ export async function showWallets({ onProfile } = {}) {
   const modal = openModal({
     title: "Wallets",
     className: "wallets-modal",
-    body: [access, noSeed, h("div.wallet-cards", eth.el, xmr.el, web.el), connect, advanced],
+    body: [identitySaved() ? "" : h("p.status-box.error", "This browser is not saving your profile: these wallets disappear when you reload the page. Do not send funds to them unless you have written the seed words down (Settings → Profile)."), access, noSeed, h("div.wallet-cards", eth.el, xmr.el, web.el), connect, advanced],
     onClose: () => ctrl?.abort(),
     actions: [
       { label: "Advanced", onClick: () => (advanced.hidden = !advanced.hidden) },

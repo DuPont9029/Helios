@@ -2,7 +2,7 @@
 import { db, getCard, isExtraDeckCard } from "../data/db.js";
 import { TYPE } from "../core/constants.js";
 import { DEFAULT_DECKS } from "../data/default-decks.js";
-import { mergeForSave } from "../data/sync-store.js";
+import { mergeForSave, forgetItems, storeFailed } from "../data/sync-store.js";
 
 const KEY = "ygoweb.decks";
 
@@ -43,7 +43,8 @@ export async function parseOmega(code, name = "Imported Deck") {
   }
   if (bytes.length < 2) throw new Error("Invalid Omega deck code");
   const [mainExtra, side] = bytes;
-  if (mainExtra > 75 || side > 15 || bytes.length < 2 + (mainExtra + side) * 4) throw new Error("Invalid Omega deck code");
+  // Niente limiti di 75 e 15 carte: un mazzo da draft ha tutto il resto del pool nel Side (toOmega lo esporta).
+  if (bytes.length < 2 + (mainExtra + side) * 4) throw new Error("Invalid Omega deck code");
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const deck = emptyDeck(name);
   for (let i = 0; i < mainExtra + side; i++) {
@@ -57,6 +58,8 @@ export async function parseOmega(code, name = "Imported Deck") {
 
 export async function toOmega(deck) {
   const codes = [...deck.main, ...deck.extra, ...deck.side];
+  // I due conteggi sono di un byte: oltre, il codice sarebbe sbagliato.
+  if (deck.main.length + deck.extra.length > 255 || deck.side.length > 255) throw new Error("Too many cards for an Omega code (255 in the Main and Extra Deck, 255 in the Side Deck)");
   const raw = new Uint8Array(2 + codes.length * 4);
   raw[0] = deck.main.length + deck.extra.length;
   raw[1] = deck.side.length;
@@ -207,22 +210,48 @@ const storedDecks = () => {
   }
 };
 
-/** Salva i mazzi. Quelli già salvati che mancano restano (si cancella con forgetItems("deck", ids) prima). */
+/** Un mazzo com'è salvato adesso (anche da un'altra scheda del browser), o null. */
+export const storedDeck = (id) => storedDecks().find((d) => d.id === id) ?? null;
+
+/**
+ * Salva i mazzi: decks va letto con loadDecks() subito prima (chi tiene aperto un mazzo usa storeDeck, se no annulla le
+ * modifiche fatte in un'altra scheda). Quelli già salvati che mancano restano (si cancella con removeDecks).
+ * Restituisce false se non riesce: il giocatore è già avvisato (storeFailed), chi chiama non deve dire "salvato".
+ */
 export function saveDecks(decks) {
   try {
-    localStorage.setItem(KEY, JSON.stringify(mergeForSave("deck", storedDecks(), decks)));
+    mergeForSave("deck", storedDecks(), decks, writeDecksRaw);
+    return true;
   } catch (e) {
-    console.warn("failed to save decks", e);
+    storeFailed("decks", e);
+    return false;
   }
 }
 
-/** Scrive i mazzi così come sono (ripristino dal backup del profilo: niente registro delle modifiche). */
-export function writeDecksRaw(decks) {
+/** Salva (o aggiunge) un solo mazzo, senza toccare gli altri. Restituisce false se non riesce (vedi saveDecks). */
+export function storeDeck(deck) {
+  const list = storedDecks();
+  const i = list.findIndex((d) => d.id === deck.id);
+  if (i >= 0) list[i] = deck;
+  else list.push(deck);
+  return saveDecks(list);
+}
+
+/** Cancella i mazzi indicati. Restituisce false se non riesce (vedi saveDecks). */
+export function removeDecks(ids) {
   try {
-    localStorage.setItem(KEY, JSON.stringify(decks));
+    writeDecksRaw(storedDecks().filter((d) => !ids.includes(d.id)));
   } catch (e) {
-    console.warn("failed to save decks", e);
+    storeFailed("decks", e);
+    return false;
   }
+  forgetItems("deck", ids);
+  return true;
+}
+
+/** Scrive i mazzi così come sono (ripristino dal backup del profilo: niente registro). Lancia un errore se non riesce. */
+export function writeDecksRaw(decks) {
+  localStorage.setItem(KEY, JSON.stringify(decks));
 }
 
 /** Il mazzo è uguale a uno dei Base decks (nome e carte): non va nel backup del profilo. */

@@ -6,13 +6,13 @@ import { SimpleAI, PassAI } from "../core/ai.js";
 import { DuelView } from "../ui/duel/view.js";
 import { confirmModal, toast } from "../ui/modal.js";
 import { MSG, DUEL, IDLE, BATTLE, LOC, HINT } from "../core/constants.js";
-import { DuelClock, TIMER_PRESETS } from "./clock.js";
+import { DuelClock, RemoteBudget, TIMER_PRESETS } from "./clock.js";
 import { applySleeves } from "../data/sleeve.js";
 import { recordGame, seriesLabel } from "./series.js";
 import { h } from "../ui/dom.js";
 import { STANDALONE, loadArchive } from "../data/bundle.js";
 import { EngineClient } from "./engine-client.js";
-import { rateLimit } from "../net/guard.js";
+import { BAD_RESPONSE, rateLimit, validResponse } from "../net/guard.js";
 import { settings } from "../data/settings.js";
 import { Broadcast } from "../net/spectate.js";
 import { statusChanged } from "../net/social.js";
@@ -29,8 +29,8 @@ const WIN_MATCH = 0x20; // motivo di vittoria "Match Victory"
 const AUTO_RESPONSE_MS = 60;
 // Margine per la latenza prima di dichiarare scaduto il tempo dell'avversario remoto.
 const REMOTE_GRACE_MS = 8000;
-// Margine sul tempo dichiarato dall'avversario rispetto a quello misurato qui (ritardo della rete).
-const CLOCK_TOLERANCE_MS = 1000;
+// Attesa massima della conferma della propria resa (poi vale comunque).
+const SURRENDER_ACK_MS = 15000;
 
 const AUTOPLAY = (() => {
   try {
@@ -91,6 +91,7 @@ export class DuelSession {
    *   pendulums: [gemme Pendulum del giocatore 0, del giocatore 1] ({ red, blue, side } o null = gemme predefinite),
    *   moais: [aspetto del Moai del giocatore 0, del giocatore 1] (src/data/moai.js; null = predefinito),
    *   mux: LinkMux (solo P2P),
+   *   surrenderAck: true = il client dell'avversario conferma le rese (vedi surrender),
    *   practice: true = giocata di prova (dal report del coaching): niente spettatori né report,
    *   prefix: risposte da rigiocare subito senza animazioni (la prova parte da quel momento del duello),
    *   sideTab: scheda in più accanto a Log e Chat (vedi DuelView),
@@ -109,6 +110,10 @@ export class DuelSession {
     this.history = []; // tutte le risposte date al core, in ordine (per ricostruire lo stato)
     this.pending = null; // summon/set in sospeso: { player, seq, histLen, logMark, outbox }
     this.over = false;
+    this.waiting = null; // "local" | "remote": il motore aspetta una scelta e non c'è altro da elaborare
+    this.deferred = []; // uscite e rese dell'avversario arrivate mentre qui si elabora ancora (vedi whenCaughtUp)
+    this.surrendering = false; // resa mandata, in attesa della conferma
+    this.voided = false; // duello interrotto da un errore del motore: nessun risultato
     this.ai = new SimpleAI({ getCard, allCards: db.list });
     this.passer = cfg.controllers.includes("pass") || cfg.controllers.includes("trainer") ? new PassAI({ getCard, allCards: db.list }) : null;
     // Combo Trainer: segue la combo del giocatore e pilota l'avversario (interruzioni).
@@ -146,6 +151,7 @@ export class DuelSession {
     this.clearSleeves = applySleeves(cfg.sleeves);
     const preset = TIMER_PRESETS[cfg.timer ?? "off"];
     this.clock = preset ? new DuelClock(preset) : null;
+    this.budget = this.clock && p2p ? new RemoteBudget(this.clock) : null;
     if (this.clock) this.tick = setInterval(() => this.renderClock(), 200);
     if (p2p && cfg.arbiter) this.bindArbiter(cfg.mux);
     else if (p2p) this.bindLink(cfg.mux);
@@ -254,8 +260,8 @@ export class DuelSession {
       this.timeout = setTimeout(() => {
         if (this.over || this.clock.running?.player !== p) return;
         if (this.clock.msToTimeout(performance.now()) > 0) return arm();
-        // Il tempo remoto si dichiara scaduto solo dopo un margine per la latenza.
-        if (grace) this.timeout = setTimeout(() => !this.over && this.clock.running?.player === p && this.timeUp(p), grace);
+        // Il tempo remoto si dichiara scaduto solo dopo un margine per la latenza e dopo averlo chiesto a lui.
+        if (grace) this.timeout = setTimeout(() => !this.over && this.clock.running?.player === p && this.claimTimeout(p), grace);
         else this.timeUp(p);
       }, ms + 20);
     };
@@ -281,10 +287,84 @@ export class DuelSession {
     this.finish({ winner: 1 - p, sub: `${this.cfg.names[p]} ran out of time` });
   }
 
+  /**
+   * Qui il tempo dell'avversario risulta finito, ma lo misura lui (es. in un'evocazione con più scelte, che arrivano
+   * tutte insieme alla fine): glielo si chiede. Se gliene resta manda "clock" e si continua; se è finito manda il suo
+   * "timeout"; se non risponde ha perso.
+   */
+  claimTimeout(p) {
+    this.send({ t: "timeout", player: p, claim: true });
+    this.timeout = setTimeout(() => !this.over && this.clock.running?.player === p && this.timeUp(p), REMOTE_GRACE_MS);
+  }
+
+  /** Il proprio tempo adesso, come va all'avversario. */
+  ownClock() {
+    const p = this.cfg.me;
+    return { left: this.clock.view(p, performance.now()).left, bonus: this.clock.bonus[p] };
+  }
+
+  /** Tempo comunicato dall'avversario p con una risposta (o da solo, "clock"): si adotta entro il possibile. */
+  adoptClock(p, m) {
+    if (!this.timed(p)) return;
+    clearTimeout(this.timeout);
+    const now = performance.now();
+    const waited = this.clock.running?.player === p ? now - this.clock.running.since : 0;
+    if (m.clock && Number.isFinite(m.clock.left)) {
+      const c = this.budget.accept(m.clock, waited, m.t === "clock");
+      if (c.left < m.clock.left) console.warn(`Opponent's clock adjusted: reported ${Math.round(m.clock.left)} ms, allowed ${Math.round(c.left)} ms`);
+      this.clock.sync(p, c.left, c.bonus);
+    } else this.clock.pause(now);
+    this.renderClock();
+  }
+
+  /**
+   * Uscita o resa dell'avversario: vale quando qui il motore ha elaborato tutte le risposte arrivate. Il suo client può
+   * essere già alla fine del duello mentre questo sta ancora mostrando le animazioni: in quel caso conta il risultato
+   * del duello, uguale per tutti e due.
+   */
+  whenCaughtUp(fn) {
+    if (this.over) return;
+    this.deferred.push(fn);
+    if (this.waiting) this.runDeferred();
+  }
+
+  runDeferred() {
+    while (this.deferred.length && !this.over) this.deferred.shift()();
+  }
+
+  /** Il motore aspetta una scelta ("local" o "remote"): si eseguono le uscite e le rese rimaste. true = duello finito. */
+  caughtUp(who) {
+    this.waiting = who;
+    this.runDeferred();
+    return this.over;
+  }
+
+  /** Risposta dell'avversario che il motore non può usare: il suo client non è affidabile, vale come un'uscita. */
+  badResponse() {
+    this.opponentLeft("Your opponent's client sent an invalid move");
+    this.finish({ winner: this.cfg.me, text: "Duel stopped", sub: "Your opponent's client sent an invalid move", rematch: false });
+  }
+
+  /**
+   * Il motore non può continuare (es. lo script di una carta non si scarica): il duello si chiude senza un risultato
+   * firmato da questo client. L'avversario non resta ad aspettare: per lui è un'uscita.
+   */
+  engineFailed(reason) {
+    this.voided = true;
+    this.finish({ winner: null, text: "Duel stopped", sub: reason, rematch: false });
+    this.send({ t: "bye" });
+  }
+
   bindLink(mux) {
     this.mux = mux;
     const opp = () => this.cfg.names[1 - this.cfg.me];
-    mux.on("resp", (m) => this.inbox.push(m));
+    const push = (m) => {
+      if (this.waiting === "remote") this.waiting = null;
+      this.inbox.push(m);
+    };
+    mux.on("resp", push);
+    if (this.clock) mux.on("clock", (m) => this.inbox.items.length < 500 && push(m));
+    mux.on(BAD_RESPONSE, () => this.whenCaughtUp(() => this.badResponse()));
     // Chat dell'avversario: al massimo 8 messaggi ogni 10 secondi (gli altri si scartano).
     const chatOk = rateLimit(8, 10000);
     mux.on("chat", (m) => chatOk() && this.view.addChat(opp(), String(m.text).slice(0, 300)));
@@ -292,12 +372,27 @@ export class DuelSession {
     const moaiOk = rateLimit(3, 5000);
     mux.on("moai", () => moaiOk() && this.view.opponentMoai());
     // Resa dell'avversario: non vale se una carta gliel'ha tolta (stesso core, quindi lo sa anche il suo client).
-    mux.on("surrender", () => !this.noSurrender[1 - this.cfg.me] && this.finish({ winner: this.cfg.me, text: "Your opponent surrendered" }));
+    mux.on("surrender", () => this.whenCaughtUp(() => {
+      if (this.noSurrender[1 - this.cfg.me]) return;
+      // Mi stavo arrendendo anch'io: le due rese si sono incrociate, tutti e due i client lo vedono. Pareggio.
+      if (this.surrendering) return this.finish({ winner: null, sub: "Both players surrendered" });
+      this.send({ t: "surrender-ok" });
+      this.finish({ winner: this.cfg.me, text: "Your opponent surrendered" });
+    }));
+    mux.on("surrender-ok", () => this.surrendering && this.surrendered());
     // "Tempo scaduto" dall'avversario: vale solo per il suo giocatore (equivale ad arrendersi). Il proprio
     // timeout lo decide solo il proprio orologio: un messaggio che dice il contrario si ignora.
+    // Se l'avversario crede finito il mio tempo gli mando quello vero (claimTimeout).
+    const clockOk = rateLimit(5, 5000);
     mux.on("timeout", (m) => {
       const p = 1 - this.cfg.me;
-      if (m.player !== p) return console.warn("Ignored a timeout message for the local player from the opponent");
+      if (m.player !== p) {
+        if (!this.over && this.timed(this.cfg.me) && clockOk()) {
+          const clock = this.ownClock();
+          if (clock.left > 0) this.send({ t: "clock", clock });
+        }
+        return;
+      }
       if (!this.timed(p)) return console.warn("Ignored a timeout message: this Duel has no timer");
       if (this.clock) {
         this.clock.pause(performance.now());
@@ -320,10 +415,12 @@ export class DuelSession {
     }
     mux.on("bye", () => {
       this.opponentLeft("Your opponent left");
-      // Avversario senza resa (tolta da una carta): uscendo perde tutta la partita. Lo stato è quello del
-      // nostro core, non del messaggio.
-      const matchKill = !this.over && this.noSurrender[1 - this.cfg.me];
-      this.finish({ winner: this.cfg.me, text: matchKill ? "Your opponent left: Match Victory" : "Your opponent left the Duel", rematch: false, matchKill });
+      this.whenCaughtUp(() => {
+        // Avversario senza resa (tolta da una carta): uscendo perde tutta la partita. Lo stato è quello del
+        // nostro core, non del messaggio.
+        const matchKill = this.noSurrender[1 - this.cfg.me];
+        this.finish({ winner: this.cfg.me, text: matchKill ? "Your opponent left: Match Victory" : "Your opponent left the Duel", rematch: false, matchKill });
+      });
     });
     // Chiudere la scheda senza resa conta come uscire (perdita della partita), non come collegamento perso.
     this.onPageHideNoSurrender = () => !this.over && this.noSurrender[this.cfg.me] && this.send({ t: "bye" });
@@ -334,7 +431,7 @@ export class DuelSession {
     });
     this.offClose = mux.onClose((reason) => {
       this.opponentLeft("Connection closed: your opponent left");
-      if (!this.over) this.finish({ winner: null, text: "Connection lost", sub: reason, rematch: false });
+      this.whenCaughtUp(() => (this.surrendering ? this.surrendered() : this.finish({ winner: null, text: "Connection lost", sub: reason, rematch: false })));
     });
   }
 
@@ -380,8 +477,15 @@ export class DuelSession {
     } catch (err) {
       if (this.over) return;
       console.error(err);
-      this.view.setStatus("Error: " + err.message);
-      toast("Engine error: " + err.message, { kind: "error", ms: 8000 });
+      const reason = String(err.message).split("\n")[0].replace(/^(\w*Error: )+/, "");
+      toast("Engine error: " + reason, { kind: "error", ms: 8000 });
+      // Online il duello non può restare fermo: l'avversario aspetterebbe una mossa che non arriva.
+      if (this.mux && !this.cfg.arbiter) {
+        this.runDeferred(); // se era già uscito, vale quello
+        if (!this.over) this.engineFailed(reason);
+        return;
+      }
+      this.view.setStatus("Error: " + reason);
     }
   }
 
@@ -417,7 +521,10 @@ export class DuelSession {
         continue;
       }
       this.view.render(res.snapshot);
-      if (this.clock && res.messages.some((m) => m.type === MSG.NEW_TURN)) this.clock.newTurn();
+      if (this.clock && res.messages.some((m) => m.type === MSG.NEW_TURN)) {
+        this.clock.newTurn();
+        this.budget?.newTurn();
+      }
       // Vittoria del Match per effetto di una carta ("Victory Dragon"): vale per tutta la partita al meglio di N.
       if (res.messages.some((m) => m.type === MSG.MATCH_KILL)) this.matchKill = true;
       // Duel.Hint(HINT.NO_SURRENDER, p, 0) da una carta: il giocatore p non può più arrendersi in questo duello.
@@ -452,6 +559,7 @@ export class DuelSession {
       let thought = null; // tempo per decidere (statistiche del report)
       if (who === "local") {
         if (this.cfg.reveal) this.view.setStatus(`${this.cfg.names[prompt.player]}'s move`);
+        if (this.caughtUp("local")) return;
         const asked = performance.now();
         this.startClock(prompt.player);
         this.view.prompter.back = this.pending && BACK_PROMPTS.has(prompt.type) ? true : null;
@@ -508,8 +616,10 @@ export class DuelSession {
         const took = performance.now() - asked;
         this.stopClock(prompt.player, took >= AUTO_RESPONSE_MS);
         if (took >= AUTO_RESPONSE_MS) thought = took;
+        // Resa già mandata: niente altre mosse, si aspetta la conferma.
+        if (this.over || this.surrendering) return;
         this.view.setStatus("");
-        if (this.over) return;
+        this.waiting = null;
         if (response?.back) {
           res = await this.undoPending();
           continue;
@@ -521,7 +631,11 @@ export class DuelSession {
         this.trainer?.onResponse(prompt, response, mark());
         const clock = this.timed(prompt.player) ? { left: this.clock.left[prompt.player], bonus: this.clock.bonus[prompt.player] } : undefined;
         const out = { t: "resp", seq: this.seq, response, sum: res.checksum, clock };
-        if (this.pending) this.pending.outbox.push(out);
+        if (this.pending) {
+          this.pending.outbox.push(out);
+          // L'avversario non vede ancora la scelta, ma il tempo sì: altrimenti lo misurerebbe come una sola lunga attesa.
+          if (this.mux && clock) this.send({ t: "clock", clock });
+        }
         else if (this.mux && !this.cfg.arbiter) this.send(out);
       } else if (who === "pass") {
         response = this.passer.respond(prompt, { turn: res.snapshot.turn });
@@ -534,26 +648,23 @@ export class DuelSession {
         if (this.mux && this.cfg.controllers[prompt.player] === "local") this.send({ t: "resp", seq: this.seq, response, sum: res.checksum });
       } else {
         this.view.setStatus("Waiting for opponent...");
-        this.startClock(prompt.player, REMOTE_GRACE_MS);
-        const m = await this.inbox.next();
-        this.view.setStatus("");
-        if (this.over) return;
-        // È l'avversario a misurare il proprio tempo: si adotta il valore che comunica, ma non più di quello
-        // che risulta anche qui (più l'incremento dell'azione e un margine per la rete): un client modificato
-        // non può darsi tempo in più.
-        if (this.timed(prompt.player)) {
-          clearTimeout(this.timeout);
-          const now = performance.now();
-          const here = this.clock.view(prompt.player, now).left;
-          if (m.clock && Number.isFinite(m.clock.left)) {
-            const max = here + this.clock.inc + CLOCK_TOLERANCE_MS;
-            if (m.clock.left > max) console.warn(`Opponent's clock adjusted: reported ${Math.round(m.clock.left)} ms, allowed ${Math.round(max)} ms`);
-            const bonus = Number.isFinite(m.clock.bonus) ? Math.min(Math.max(0, m.clock.bonus), this.clock.maxBonus) : undefined;
-            this.clock.sync(prompt.player, Math.min(m.clock.left, max), bonus);
-          } else this.clock.pause(now);
-          this.renderClock();
+        let m;
+        for (;;) {
+          if (!this.inbox.items.length && this.caughtUp("remote")) return;
+          this.startClock(prompt.player, REMOTE_GRACE_MS);
+          m = await this.inbox.next();
+          this.waiting = null;
+          if (this.over) return;
+          this.adoptClock(prompt.player, m);
+          if (m.t !== "clock") break;
+          // Solo il tempo (sta ancora scegliendo): si continua ad aspettare, finché gliene può restare.
+          if (this.timed(prompt.player) && this.clock.left[prompt.player] <= 0) return this.timeUp(prompt.player);
         }
-        if (m.seq !== this.seq) throw new Error(`Out-of-order sequence (${m.seq} instead of ${this.seq})`);
+        this.view.setStatus("");
+        if (m.seq !== this.seq || !validResponse(m.response, prompt)) {
+          console.error("invalid response", { seq: m.seq, expected: this.seq, prompt: prompt.type, response: m.response });
+          return this.badResponse();
+        }
         if (m.sum !== res.checksum) {
           toast("Warning: Duel state differs from your opponent's (different data versions?)", { kind: "error", ms: 8000 });
           console.error("desync", { seq: this.seq, mine: res.checksum, theirs: m.sum });
@@ -616,7 +727,8 @@ export class DuelSession {
     if (this.over) return;
     this.over = true;
     const why = [text, sub].filter(Boolean).join(" · ");
-    this.rankedEnd(winner, rematch);
+    if (!this.voided) this.rankedEnd(winner, rematch);
+    this.drawn = rematch && winner !== 0 && winner !== 1; // pareggio vero (non un collegamento perso)
     this.winner = winner; // indice del core del vincitore (2 o null = pareggio): serve alla rivincita
     clearTimeout(this.timeout);
     clearInterval(this.tick);
@@ -648,7 +760,8 @@ export class DuelSession {
     // Report del coaching: si legge a partita finita (al meglio di N: dopo l'ultimo duello, o uscendo).
     this.endBroadcast({ winner, reason, why, over: !series || series.over || !rematch });
     this.inbox.push({ t: "end" });
-    if (rematch && this.mux && this.cfg.onRematch && !this.mux.closed) this.showRematch({ nextGame });
+    // Avversario già uscito: il pannello lo dice (senza rivincita).
+    if (rematch && this.mux && this.cfg.onRematch && (!this.mux.closed || this.rematch.oppLeft)) this.showRematch({ nextGame, final: !!this.cfg.finalMatch?.(this) });
     else if (!this.mux && nextGame && this.cfg.onNextGame) this.showNextGame();
     else if (!this.mux && this.cfg.onLocalRematch) this.showLocalRematch();
   }
@@ -713,14 +826,18 @@ export class DuelSession {
 
   // ---------------------------------------------------------------- rivincita
 
-  /** nextGame: partita al meglio di N non ancora finita, si passa da soli al duello successivo. */
-  showRematch({ nextGame = false } = {}) {
+  /**
+   * nextGame: partita al meglio di N non ancora finita, si passa da soli al duello successivo. final: partita di torneo
+   * finita, il risultato è quello: niente rivincita.
+   */
+  showRematch({ nextGame = false, final = false } = {}) {
     const btn = h("button.btn.primary", { onclick: () => this.askRematch() }, "Rematch");
     const text = h("div.rematch-status");
     const el = h("div.rematch-panel", text, h("div.rematch-actions", h("button.btn", { onclick: () => this.leave() }, "Leave"), btn));
     this.rematch.ui = { el, btn, text };
     this.rematch.nextGame = nextGame;
-    if (nextGame) btn.hidden = true;
+    this.rematch.final = final;
+    if (nextGame || final) btn.hidden = true;
     this.view.overlay.append(el);
     this.updateRematch();
     if (nextGame) this.askRematch();
@@ -728,7 +845,7 @@ export class DuelSession {
 
   askRematch() {
     const r = this.rematch;
-    if (r.me || r.oppLeft || r.started) return;
+    if (r.me || r.oppLeft || r.started || r.final) return;
     r.me = true;
     this.send({ t: "rematch" });
     this.updateRematch();
@@ -750,7 +867,9 @@ export class DuelSession {
     }
     const ui = r.ui;
     if (!ui) return;
-    if (r.nextGame && !r.failed && !r.oppLeft) {
+    if (r.final) {
+      ui.text.textContent = "The Match is over: leave to send its result to the tournament.";
+    } else if (r.nextGame && !r.failed && !r.oppLeft) {
       const game = this.cfg.match.game;
       ui.text.textContent = this.cfg.sideDeck
         ? r.started ? `Opening the Side Deck for Game ${game}...` : `Side Deck for Game ${game}: waiting for your opponent...`
@@ -780,6 +899,7 @@ export class DuelSession {
    * La partita al meglio di N finisce senza giocare altri duelli (resa dal side deck): won = ha vinto
    * il giocatore locale (me). Il risultato del duello lascia il posto a quello della partita.
    */
+  /** won: null = nessuno dei due ha vinto. */
   concludeMatch({ won, why }) {
     const s = this.cfg.match;
     if (s) {
@@ -789,7 +909,7 @@ export class DuelSession {
     this.rematch.started = true; // niente più rivincite su questa partita
     this.view.overlay.querySelectorAll(".result, .rematch-panel").forEach((e) => e.remove());
     const score = s ? `${s.wins[0]}–${s.wins[1]}` : "";
-    this.view.showResult({ winner: won ? this.cfg.me : 1 - this.cfg.me, text: won ? "MATCH WON" : "MATCH LOST", sub: [score, why].filter(Boolean).join(" · ") });
+    this.view.showResult({ winner: won == null ? null : won ? this.cfg.me : 1 - this.cfg.me, text: won == null ? "MATCH DRAWN" : won ? "MATCH WON" : "MATCH LOST", sub: [score, why].filter(Boolean).join(" · ") });
     const panel = h(
       "div.rematch-panel",
       h("div.rematch-status", why),
@@ -824,7 +944,17 @@ export class DuelSession {
     if (this.noSurrender[this.cfg.me]) return toast("A card's effect prevents you from surrendering this Duel");
     // Sopra a qualsiasi altra finestra aperta (scelte del duello comprese).
     if (!(await confirmModal("Surrender?", "Your opponent will win the Duel.", "Surrender", "Cancel", { top: true }))) return;
+    if (this.over || this.surrendering) return; // duello finito mentre si confermava
     this.send({ t: "surrender" });
+    if (!this.mux || this.mux.closed || !this.cfg.surrenderAck) return this.surrendered();
+    // L'avversario può arrendersi nello stesso momento: si aspetta la sua conferma (o la sua resa, vedi bindLink),
+    // così i due client danno lo stesso risultato.
+    this.surrendering = true;
+    this.view.setStatus("Surrendering...");
+    setTimeout(() => this.surrendered(), SURRENDER_ACK_MS);
+  }
+
+  surrendered() {
     this.finish({ winner: 1 - this.cfg.me, text: "You surrendered" });
   }
 

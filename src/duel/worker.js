@@ -13,6 +13,7 @@ let cards = null;
 let pack = null;
 let engine = null;
 const scripts = new Map();
+let failedScript = null; // script che il server ha ma che non si è riusciti a scaricare
 const logs = [];
 
 async function init(url, archive) {
@@ -32,6 +33,28 @@ function scriptUrl(name) {
 
 // Alcuni server (es. Vite in sviluppo) rispondono con index.html ai file mancanti.
 const isLua = (status, text) => status === 200 && !/^\s*</.test(text);
+// Errore passeggero (rete, server occupato): lo script può esistere. Le altre risposte (404...) dicono che non c'è,
+// come per i Mostri Normali.
+const isFailure = (status) => status === 0 || status === 408 || status === 425 || status === 429 || status >= 500;
+const RETRY_MS = [500, 1000, 2000, 3000, 3000];
+
+/** Attesa sincrona (il motore chiede gli script in modo sincrono); siamo in un worker: la pagina non si ferma. */
+function sleepSync(ms) {
+  const end = performance.now() + ms;
+  while (performance.now() < end) {
+    /* attesa */
+  }
+}
+
+/**
+ * Senza lo script di una carta il duello andrebbe avanti con regole diverse da quelle dell'avversario: meglio fermarsi.
+ */
+function checkScripts() {
+  if (!failedScript) return;
+  const name = failedScript;
+  failedScript = null;
+  throw new Error(`Unable to download the card script ${name}: check your connection`);
+}
 
 function readScript(name) {
   if (scripts.has(name)) return scripts.get(name);
@@ -40,13 +63,22 @@ function readScript(name) {
     scripts.set(name, text);
     return text;
   }
-  const xhr = new XMLHttpRequest();
-  xhr.open("GET", scriptUrl(name), false);
-  try {
-    xhr.send();
-  } catch {
-    scripts.set(name, null);
-    return null;
+  if (failedScript) return null; // il duello si ferma comunque
+  let xhr;
+  for (let i = 0; ; i++) {
+    xhr = new XMLHttpRequest();
+    xhr.open("GET", scriptUrl(name), false);
+    try {
+      xhr.send();
+    } catch {
+      /* rete assente: lo stato resta 0 */
+    }
+    if (!isFailure(xhr.status)) break;
+    if (i === RETRY_MS.length) {
+      failedScript = name; // non resta in memoria come mancante: un altro duello lo richiede
+      return null;
+    }
+    sleepSync(RETRY_MS[i]);
   }
   const text = isLua(xhr.status, xhr.responseText) ? xhr.responseText : null;
   scripts.set(name, text);
@@ -70,6 +102,7 @@ async function prefetch(names) {
       const name = todo[i++];
       try {
         const res = await fetch(scriptUrl(name));
+        if (isFailure(res.status)) continue; // verrà ritentato in modo sincrono
         const text = await res.text();
         scripts.set(name, isLua(res.status, text) ? text : null);
       } catch {
@@ -82,6 +115,7 @@ async function prefetch(names) {
 
 function step() {
   const { messages, prompt, ended } = engine.run();
+  checkScripts();
   const snapshot = engine.snapshot();
   const out = { messages, prompt, ended, snapshot, checksum: engine.checksum(), logs: logs.splice(0) };
   return out;
@@ -96,7 +130,9 @@ async function newDuel(cfg) {
     readScript,
     log: (type, text) => logs.push({ type, text }),
   });
+  failedScript = null;
   engine.start(cfg);
+  checkScripts();
 }
 
 self.onmessage = async (e) => {

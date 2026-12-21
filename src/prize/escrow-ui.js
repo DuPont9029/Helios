@@ -50,12 +50,18 @@ export function escrowPanel(t, ctx) {
   const ok = regs.filter((p) => view.depOk(p));
   out.push(h("div.prize-row", h("span", "Confirmed deposits"), h("b", `${ok.length} of ${regs.length}`)));
   if (view.cancelled) out.push(h("p.prize-warn", icon("undo"), " The tournament was cancelled: every entry goes back to its player (the player signs the refund: keep Helios open)."));
+  else if (view.done && !view.escrowPlayers.every((p) => view.closed(p))) {
+    if (view.cancelLate) out.push(h("p.muted.small", "The cancellation came after the last result: the prizes are paid."));
+    const who = (x) => (x.arbiter ? `arbiter ${t.arbiters.list.find((a) => a.pk === x.pk)?.name ?? ""}` : (t.names.get(x.pk) ?? "a player"));
+    if (view.missing.length) out.push(h("p.prize-warn", icon("hourglass_top"), ` The prizes are waiting for the Monero address of ${view.missing.map(who).join(", ")}: nobody is paid until it arrives.`));
+    else if (!view.payNow) out.push(h("p.muted.small", "The arbiters start paying the prizes 10 minutes after the last result."));
+  }
 
   // Il mio deposito (giocatore).
   if (view.regs.has(ctx.me)) {
     const st = status.get(ctx.me);
     const address = view.address(ctx.me);
-    const done = view.records.find((r) => r.type === "esc-done" && r.p === ctx.me);
+    const done = view.records.find((r) => r.type === "esc-done" && r.p === ctx.me && view.closed(ctx.me, r.s));
     if (done) out.push(h("p.prize-ok", icon("check_circle"), done.s === "ref" ? " Your entry was refunded." : " Your entry was paid out.", h("span.muted.small", ` tx ${short(done.txid ?? "")}`)));
     else if (!address) out.push(h("p", icon("hourglass_top"), ` Creating your deposit wallet with the arbiters${st?.round != null ? ` (step ${st.round + 1})` : ""}… keep Helios open.`));
     else {

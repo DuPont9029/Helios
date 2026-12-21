@@ -138,7 +138,7 @@ function cardView(pk, { name = "", page = false, onOpenOther } = {}) {
       const base = me ? `${d.name} (copy)` : `${d.name} (${shownName()})`;
       let name = base;
       for (let i = 2; own.some((x) => x.name === name); i++) name = `${base} ${i}`;
-      saveDecks([...own, { ...emptyDeck(name), main: [...d.main], extra: [...d.extra], side: [...(d.side ?? [])], ...(cover ? { cover } : {}) }]);
+      if (!saveDecks([...own, { ...emptyDeck(name), main: [...d.main], extra: [...d.extra], side: [...(d.side ?? [])], ...(cover ? { cover } : {}) }])) return;
       toast(`"${name}" added to your decks`, { kind: "ok" });
     };
     return h("button.pc-deck", { title: `Open ${d.name}`, onclick: () => openDeckViewer({ main: d.main, extra: d.extra, side: d.side, title: d.name, subtitle: `${shownName()} · played ${d.games} time${d.games === 1 ? "" : "s"} online`, actions: [{ label: "Copy to my decks", icon: "content_copy", title: "Save a copy of this decklist among your decks", onClick: copy }] }) },
@@ -174,7 +174,7 @@ function cardView(pk, { name = "", page = false, onOpenOther } = {}) {
             form.map((g) => {
               const other = g.a === pk ? g.b : g.a;
               const res = g.winner === null ? (g.kind === "abandon-both" ? "L" : "D") : g.winner === pk ? "W" : "L";
-              const delta = (g.a === pk ? 1 : -1) * g.delta;
+              const delta = g.a === pk ? g.delta : g.deltaB;
               const otherName = rank.names.get(other) ?? shortKey(other);
               return h(`button.pc-dot.${res}`, { title: `${res === "W" ? "Won" : res === "L" ? "Lost" : "Draw"} vs ${otherName} · ${delta > 0 ? "+" : ""}${delta} · ${new Date(g.at * 1000).toLocaleDateString()}`, onclick: () => onOpenOther?.(other, otherName) }, res);
             }))

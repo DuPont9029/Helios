@@ -2,11 +2,12 @@
 // L'avversario può avere un client modificato: ogni messaggio deve avere il tipo, i campi e le dimensioni
 // previsti, altrimenti si scarta. Le regole del duello (chi può dichiarare un timeout, quanto tempo gli
 // resta...) sono in DuelSession; qui c'è la forma dei messaggi e delle opzioni scelte dall'host.
-import { DUEL_MODES } from "../core/constants.js";
+import { DUEL_MODES, MSG, RESP } from "../core/constants.js";
 import { TIMER_PRESETS } from "../duel/clock.js";
 import { MAX_BEST_OF } from "../duel/series.js";
 import { db } from "../data/db.js";
 import { clean as cleanBanlist } from "../data/custom-banlists.js";
+import { encode } from "./peer.js";
 
 const isInt = (v, min = -Infinity, max = Infinity) => Number.isInteger(v) && v >= min && v <= max;
 const isStr = (v, max) => typeof v === "string" && v.length <= max;
@@ -16,12 +17,59 @@ const HEX64 = /^[0-9a-f]{64}$/;
 const SIG = /^[0-9a-f]{128}$/;
 const HOUR = 3600 * 1000;
 
+// ---------------------------------------------------------------- risposte al motore
+
+const ints = (a, lo, hi, max) => Array.isArray(a) && a.length <= max && a.every((v) => isInt(v, lo, hi));
+const command = (r) => isInt(r.action, 0, 8) && (r.index == null || isInt(r.index, 0, 32767));
+const yesNo = (r) => typeof r.yes === "boolean";
+const indexes = (r) => r.indicies === null || ints(r.indicies, 0, 1000, 500);
+const optIndex = (r) => r.index === null || isInt(r.index, 0, 1000);
+const places = (r) => Array.isArray(r.places) && r.places.length <= 32 && r.places.every((z) => isObj(z) && isInt(z.player, 0, 1) && isInt(z.location, 0, 255) && isInt(z.sequence, 0, 31));
+const value = (r) => isInt(r.value, 0, 1000);
+// Campi di ogni risposta: con un valore di un altro tipo il motore va in errore e il duello non continua.
+const RESPONSES = {
+  [RESP.SELECT_BATTLECMD]: command,
+  [RESP.SELECT_IDLECMD]: command,
+  [RESP.SELECT_EFFECTYN]: yesNo,
+  [RESP.SELECT_YESNO]: yesNo,
+  [RESP.SELECT_OPTION]: (r) => isInt(r.index, 0, 1000),
+  [RESP.SELECT_CARD]: indexes,
+  [RESP.SELECT_TRIBUTE]: indexes,
+  [RESP.SELECT_SUM]: indexes,
+  [RESP.SELECT_UNSELECT_CARD]: optIndex,
+  [RESP.SELECT_CHAIN]: optIndex,
+  [RESP.SELECT_PLACE]: places,
+  [RESP.SELECT_DISFIELD]: places,
+  [RESP.SELECT_POSITION]: (r) => isInt(r.position, 0, 15),
+  [RESP.SELECT_COUNTER]: (r) => ints(r.counters, 0, 32767, 500),
+  [RESP.SORT_CARD]: (r) => r.order === null || ints(r.order, 0, 127, 127),
+  // I tipi (64 bit) sono BigInt: sul collegamento viaggiano come { $big } e peer.js li riporta com'erano.
+  [RESP.ANNOUNCE_RACE]: (r) => Array.isArray(r.races) && r.races.length <= 64 && r.races.every((v) => typeof v === "bigint" && v >= 0n && v < 1n << 64n),
+  [RESP.ANNOUNCE_ATTRIB]: (r) => ints(r.attributes, 0, 0x7fffffff, 32),
+  [RESP.ANNOUNCE_CARD]: (r) => isInt(r.card, 0, 0x7fffffff),
+  [RESP.ANNOUNCE_NUMBER]: value,
+  [RESP.ROCK_PAPER_SCISSORS]: value,
+};
+// Risposta prevista per ogni richiesta del motore.
+const RESPONSE_TO = {
+  ...Object.fromEntries(Object.keys(MSG).filter((k) => k in RESP).map((k) => [MSG[k], RESP[k]])),
+  [MSG.SORT_CHAIN]: RESP.SORT_CARD,
+};
+
+/** Risposta dell'avversario che si può dare al motore: campi giusti e, con `prompt`, del tipo che la richiesta vuole. */
+export function validResponse(r, prompt = null) {
+  return isObj(r) && Object.hasOwn(RESPONSES, r.type) && RESPONSES[r.type](r) && (!prompt || RESPONSE_TO[prompt.type] === r.type);
+}
+
+const validClock = (c) => isObj(c) && Number.isFinite(c.left) && c.left >= 0 && c.left <= HOUR && (c.bonus == null || (Number.isFinite(c.bonus) && c.bonus >= 0 && c.bonus <= HOUR));
+
 /** Forma di ogni tipo di messaggio: true se va bene. I tipi che non sono qui si scartano. */
 const SHAPES = {
   hello: (m) =>
     isInt(m.v, 0, 1000) && isStr(m.name ?? "", 200) && isStr(m.data ?? "", 100) && isStr(m.commit, 64) && HEX64.test(m.commit) &&
     // Main Deck fino a 400: nei tornei Limited non c'è il massimo di 60 (le regole vere le controlla negotiate).
-    isObj(m.deck) && codes(m.deck.main, 400) && codes(m.deck.extra, 15) && (m.options === undefined || isObj(m.options)) &&
+    // Anche l'Extra Deck: con "No Deck building limits" può superare 15.
+    isObj(m.deck) && codes(m.deck.main, 400) && codes(m.deck.extra, 400) && (m.options === undefined || isObj(m.options)) &&
     (m.pk === undefined || (isStr(m.pk, 64) && HEX64.test(m.pk))) && (m.ranked === undefined || typeof m.ranked === "boolean") &&
     (m.moai == null || isObj(m.moai)) &&
     // carte personalizzate del mazzo (le controlla una per una data/custom-cards.js: cleanCard)
@@ -35,27 +83,33 @@ const SHAPES = {
   reject: (m) => isStr(m.reason, 2000),
   first: (m) => typeof m.hostFirst === "boolean",
   resp: (m) =>
-    isInt(m.seq, 0) && (m.response == null || isObj(m.response)) &&
+    isInt(m.seq, 0) && validResponse(m.response) &&
     (m.sum === undefined || m.sum === null || isStr(m.sum, 200) || Number.isFinite(m.sum)) &&
-    (m.clock === undefined || (isObj(m.clock) && Number.isFinite(m.clock.left) && m.clock.left >= 0 && m.clock.left <= HOUR && (m.clock.bonus == null || (Number.isFinite(m.clock.bonus) && m.clock.bonus >= 0 && m.clock.bonus <= HOUR)))),
+    (m.clock === undefined || validClock(m.clock)),
+  // Tempo dell'avversario mentre sceglie dentro un'azione ancora annullabile (vedi DuelSession.sendClock).
+  clock: (m) => validClock(m.clock),
   chat: (m) => isStr(m.text, 300),
   moai: () => true,
   timeout: (m) => m.player === 0 || m.player === 1,
   rematch: () => true,
   surrender: () => true,
+  "surrender-ok": () => true, // resa ricevuta (vedi DuelSession.surrender)
   bye: () => true,
   concede: () => true,
+  "concede-ok": () => true, // resa dal side deck ricevuta (vedi playMatch in ui/play.js)
   // torneo TCG/OCG: il tempo del turno è finito, la partita si chiude con il punteggio in game
   timeup: () => true,
 };
+/** Tipo interno (non è tra le forme ammesse, quindi non arriva mai dalla rete): risposta scartata, vedi LinkMux. */
+export const BAD_RESPONSE = "!resp";
 // Dimensione massima di un messaggio (il "hello" porta sleeve e icone Pendulum, qualche decina di KB).
-const MAX_SIZE = 400 * 1024;
+export const MAX_SIZE = 400 * 1024;
 
 /** true se il messaggio ricevuto si può usare; altrimenti lo si scarta (e lo si segnala nella console). */
 export function validMessage(msg) {
   let ok = false;
   try {
-    ok = isObj(msg) && (msg.g === undefined || isInt(msg.g, 0, 1e6)) && Object.hasOwn(SHAPES, msg.t) && SHAPES[msg.t](msg) && JSON.stringify(msg).length <= MAX_SIZE;
+    ok = isObj(msg) && (msg.g === undefined || isInt(msg.g, 0, 1e6)) && Object.hasOwn(SHAPES, msg.t) && SHAPES[msg.t](msg) && encode(msg).length <= MAX_SIZE;
   } catch {
     ok = false;
   }
@@ -96,6 +150,8 @@ export function cleanOptions(o) {
     timer: o.timer,
     bestOf: o.bestOf,
     allowUnofficial: o.allowUnofficial === true,
+    // Mazzi senza limiti (numero di carte, copie, banlist): l'ospite lo sa dalle regole dell'host.
+    noLimits: o.noLimits === true,
     ranked: o.ranked === true,
     // Partita di un torneo Limited: mazzi dal pool del draft (niente banlist né limite di copie).
     limited: o.limited === true,
