@@ -14,6 +14,7 @@ import { settings } from "../../data/settings.js";
 import { HINT, LOC, MSG, PHASE, PHASE_NAMES, POS } from "../../core/constants.js";
 import { formatClock } from "../../duel/clock.js";
 import { chooseField } from "../../data/fields3d.js";
+import { Governor, LEVELS } from "../../field3d/quality.js";
 
 // Inclinazione del campo 3D nel duello con "Tilted view" (Settings → Field), in gradi.
 const FIELD_TILT = 30;
@@ -97,6 +98,9 @@ export class DuelView {
     // Con un campo 3D scelto, la griglia è già quella del campo 3D (fondo scuro) mentre si carica:
     // il campo 2D non compare per un attimo prima di quello importato.
     const wanted = !!settings.field3d;
+    // Dispositivi lenti: effetti CSS più leggeri, anche con il campo 2D; con quello 3D segue la qualità automatica.
+    const lite = (level) => this.el.classList.toggle("gfx-lite", level.lite);
+    lite(LEVELS[new Governor(settings.graphics, { cores: navigator.hardwareConcurrency || undefined, memory: navigator.deviceMemory || undefined }).level]);
     this.main.classList.toggle("field3d", wanted);
     this.main.classList.toggle("loading3d", wanted);
     let choice;
@@ -110,7 +114,7 @@ export class DuelView {
       // three.js si scarica solo quando serve.
       const { FieldStage } = await import("../../field3d/stage.js");
       if (this.destroyed) return;
-      this.stage = new FieldStage(this.main, { fx: settings.field3dFx, tilt: settings.field3dTilt ? FIELD_TILT : 0 });
+      this.stage = new FieldStage(this.main, { fx: settings.field3dFx, tilt: settings.field3dTilt ? FIELD_TILT : 0, quality: settings.graphics, onLevel: lite });
       const zones = this.board.zoneEls;
       this.stage.setAnchors({ center: this.board.centerEl, left: zones.get(key(this.me, LOC.MZONE, 5)), right: zones.get(key(this.me, LOC.MZONE, 6)) });
       await (choice.theme ? this.stage.loadHelios(choice.theme) : this.stage.load(choice.base, choice.id, choice.sides));

@@ -89,6 +89,15 @@
 }
 .duel-main.field3d .zone.pickable:hover { background: radial-gradient(circle, rgba(120, 230, 255, 0.7), rgba(53, 198, 244, 0.2)) !important; }
 
+/* Dispositivi lenti (classe gfx-lite sul duello, vedi LEVELS in field3d/quality.js): niente sfocature sopra la tela 3D
+   né ombre e filtri animati senza fine, che fanno ridisegnare le carte a ogni fotogramma. I contorni restano accesi. */
+.gfx-lite .duel-main.field3d .zone.pile, .gfx-lite .duel-drawer { backdrop-filter: none; }
+.gfx-lite .card.selectable.glow-activate, .gfx-lite .zone.selectable.glow-activate, .gfx-lite .pile-item.can-activate .card,
+.gfx-lite .card.selectable.glow-attack, .gfx-lite .card.selectable.glow-pick, .gfx-lite .zone.pickable,
+.gfx-lite .field-center.has-actions .medallion { animation: none; }
+.gfx-lite .card.selectable.glow-activate::after, .gfx-lite .pile-item.can-activate .card::after { display: none; }
+.gfx-lite .splash-card, .gfx-lite .attack-line, .gfx-lite .attack-head, .gfx-lite .board .link-line { filter: none; }
+
 /* anteprima nelle impostazioni */
 .field3d-picker { display: flex; flex-direction: column; gap: 12px; }
 .field3d-preview { position: relative; aspect-ratio: 16 / 9; border: 1px solid var(--line); background: #07080c; overflow: hidden; }

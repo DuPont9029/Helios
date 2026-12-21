@@ -403,6 +403,11 @@ export class Moai {
     return look.applyAxisAngle(new THREE.Vector3(0, 1, 0), THREE.MathUtils.degToRad(this.beamTurn));
   }
 
+  /** Sta sparando o si sta spegnendo: va ridisegnato a ogni fotogramma (a riposo respira appena, basta di rado). */
+  get busy() {
+    return this.firing > 0 || this.beam.active || this.glow > 0.01 || this.recoil > 0 || this.mouthGlow.material.opacity > 0.01;
+  }
+
   update(dt) {
     this.time += dt;
     const breathe = 0.75 + 0.25 * Math.sin(this.time * 1.7);
