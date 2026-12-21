@@ -14,6 +14,7 @@ import { useRemoteBanlist } from "../data/custom-banlists.js";
 import { customCardsForSending, useRemoteCards, restoreOwnCards } from "../data/custom-cards.js";
 import { identity } from "./identity.js";
 import { RankedGame } from "./elo.js";
+import { ResumeLink } from "./resume-link.js";
 
 // Messaggi tenuti da parte al massimo (per tipo, e della partita successiva): un avversario che ne manda
 // a raffica non riempie la memoria.
@@ -34,7 +35,7 @@ export const PROTOCOL = 5;
  */
 export class LinkMux {
   constructor(link) {
-    this.link = link;
+    this.link = new ResumeLink(); // si riprende da solo nelle classificate (vedi negotiate)
     this.game = 0;
     this.handlers = new Map();
     this.queue = new Map();
@@ -42,7 +43,8 @@ export class LinkMux {
     this.future = [];
     this.rankedGames = []; // partite classificate di questo collegamento (addRanked)
     this.strayResults = [];
-    link.addEventListener("message", (e) => this.dispatch(e.detail));
+    this.link.addEventListener("message", (e) => this.dispatch(e.detail));
+    this.link.attach(link);
   }
 
   get closed() {
@@ -128,6 +130,13 @@ export class LinkMux {
   /** g: la partita del messaggio, se non è quella in corso (firme di una classificata appena finita). */
   send(msg, g = this.game) {
     this.link.send({ ...msg, g });
+  }
+
+  /** Collegamento caduto, in attesa e ripreso (resume-link.js): fn("down" | "wait" | "up", dettagli). */
+  onLink(fn) {
+    const types = ["down", "wait", "up"].map((t) => [t, (e) => fn(t, e.detail)]);
+    for (const [t, l] of types) this.link.addEventListener(t, l);
+    return () => types.forEach(([t, l]) => this.link.removeEventListener(t, l));
   }
 
   /** Restituisce la funzione per smettere di ascoltare. */
@@ -239,6 +248,8 @@ export async function negotiate(mux, opts) {
     ranked: !!opts.ranked,
     // Questo client conferma le rese ("surrender-ok", vedi DuelSession.surrender); i client di prima non lo mandano.
     ack: true,
+    // Questo client sa riprendere il collegamento caduto in una classificata (resume-link.js).
+    resume: true,
     // Campi in più di chi chiama (es. la decklist registrata in un torneo TCG/OCG).
     ...(opts.extraHello ?? {}),
   };
@@ -319,6 +330,11 @@ export async function negotiate(mux, opts) {
       await game.begin(() => mux.next("rank-start", 20000));
       mux.addRanked(game);
       ranked = game;
+      // La stanza per ritrovarsi viene dai numeri segreti dei due (non dall'id della partita, che è pubblico).
+      if (hello.resume === true) {
+        const room = hex(await sha256(`helios-resume-v1|${hostRand}|${guestRand}`));
+        mux.link.enable(async () => (await import("./nostr-relay-link.js")).relayChannel(room, { patient: true }));
+      }
     } catch (e) {
       console.warn("Ranked:", e.message);
     }

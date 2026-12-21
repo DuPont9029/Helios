@@ -724,7 +724,7 @@ export async function playTournamentMatch(app, { link, host, deck, bestOf, sideE
     await playMatch(app, match);
   } catch (err) {
     console.error(err);
-    link.close();
+    mux.close();
     if (!reported) {
       reported = true;
       alertModal("Match not started", err.message).then(() => onDone?.(null));
@@ -818,7 +818,7 @@ export function showOnline(app, { join = null, tab = null } = {}) {
     } catch (err) {
       console.error(err);
       setStatus(err.message, "error");
-      link.close();
+      mux.close();
     }
   };
 
@@ -1040,7 +1040,7 @@ export function showOnline(app, { join = null, tab = null } = {}) {
         }
       }).catch(() => {});
       clear(rankBody).append(
-        h("p.muted.small", "Ranked Duels are signed by both players and published on public Nostr relays; every client checks the signatures and computes the same ranking. Start: 1500, K = 32; the first 5 Duels against the same opponent count in full, then each one counts half of the one before (it goes back up as you both play other opponents). Leaving a ranked Duel (Leave, Surrender, closing the tab or the connection) counts as a loss. If a player disappears without signing, they lose points but the one who reports it gains none; if both report the other, both lose."),
+        h("p.muted.small", "Ranked Duels are signed by both players and published on public Nostr relays; every client checks the signatures and computes the same ranking. Start: 1500, K = 32; the first 5 Duels against the same opponent count in full, then each one counts half of the one before (it goes back up as you both play other opponents). Leaving a ranked Duel (Leave, Surrender, closing the tab or the connection) counts as a loss. If the connection drops, the Duel goes on as soon as both are back: whoever does not come back within 10 minutes loses. The other gets full points if it was the missing player's turn, none otherwise; if both report the other and the signatures do not settle it, both lose."),
         h("div.rank-me", h("b", mine ? `Your rating: ${mine.rating}` : `Your rating: ${START_RATING} (no ranked Duels yet)`), mine ? h("span.muted", ` · ${mine.wins}W ${mine.losses}L ${mine.draws}D`) : null, h("span.muted.small", ` · key ${shortKey(me)}`)),
         players.length
           ? h("table.rank-table",

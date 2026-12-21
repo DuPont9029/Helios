@@ -63,8 +63,9 @@ class RelayLink extends EventTarget {
  * questo client); request() lo attiva da qui. onPeer(): l'altro ha chiesto il ripiego. ready: Promise<RelayLink>.
  * onPresent(): l'altro è nella stanza (un "ci sono" leggero, che non attiva il ripiego): da lì si può misurare
  * quanto ci mette WebRTC, senza contare l'attesa di un amico che non ha ancora accettato l'invito.
+ * patient: l'altro può arrivare dopo molti minuti (resume-link.js): dopo un po' i saluti si diradano.
  */
-export async function relayChannel(code, { onPeer, onPresent } = {}) {
+export async function relayChannel(code, { onPeer, onPresent, patient = false } = {}) {
   const key = fromHex(await sha256Hex(`helios-relay-v1|key|${code}`));
   const topic = (await sha256Hex(`helios-relay-v1|topic|${code}`)).slice(0, 32);
   const sk = generateSecretKey();
@@ -77,6 +78,8 @@ export async function relayChannel(code, { onPeer, onPresent } = {}) {
   let peer = null; // sid dell'altro
   let present = null; // sid dell'altro, appena si sa che è nella stanza
   let lastHere = 0;
+  let lastHello = 0;
+  const opened = Date.now();
   let established = false;
   let active = false;
   let closed = false;
@@ -197,11 +200,14 @@ export async function relayChannel(code, { onPeer, onPresent } = {}) {
   // ---- tempi: saluti finché non ci si trova, ripetizioni, ping e connessione persa
   const timer = setInterval(() => {
     if (closed) return;
-    if (!present && Date.now() - lastHere > 3000) {
+    if (!present && !patient && Date.now() - lastHere > 3000) {
       lastHere = Date.now();
       post({ here: true });
     }
-    if (active && !established) hello();
+    if (active && !established && (!patient || Date.now() - opened < 20000 || Date.now() - lastHello > 6000)) {
+      lastHello = Date.now();
+      hello();
+    }
     if (!established) return;
     const t = Date.now();
     for (const u of unacked.values()) if (t - u.at > RESEND_MS) (u.at = t), post(u.body);
@@ -212,6 +218,8 @@ export async function relayChannel(code, { onPeer, onPresent } = {}) {
   const api = {
     rtt: null,
     ready,
+    /** Almeno un relay è collegato (questo client è in rete). */
+    online: () => [...pool.listConnectionStatus().values()].some(Boolean),
     sendData,
     /** Questo client chiede il ripiego (il suo WebRTC non è riuscito). */
     request() {

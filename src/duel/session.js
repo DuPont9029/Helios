@@ -244,7 +244,7 @@ export class DuelSession {
   renderClock() {
     if (!this.clock || this.over) return;
     const now = performance.now();
-    for (const p of [0, 1]) this.view.setClock(p, this.timed(p) ? this.clock.view(p, now) : null);
+    for (const p of [0, 1]) if (!(this.linkDown && p !== this.cfg.me)) this.view.setClock(p, this.timed(p) ? this.clock.view(p, now) : null);
   }
 
   /** Fa partire il tempo di `p` e programma la sconfitta allo scadere. */
@@ -260,6 +260,8 @@ export class DuelSession {
       this.timeout = setTimeout(() => {
         if (this.over || this.clock.running?.player !== p) return;
         if (this.clock.msToTimeout(performance.now()) > 0) return arm();
+        // Collegamento caduto: il tempo dell'avversario non si può dichiarare scaduto finché non torna.
+        if (grace && this.linkDown) return void (this.timeout = setTimeout(arm, 1000));
         // Il tempo remoto si dichiara scaduto solo dopo un margine per la latenza e dopo averlo chiesto a lui.
         if (grace) this.timeout = setTimeout(() => !this.over && this.clock.running?.player === p && this.claimTimeout(p), grace);
         else this.timeUp(p);
@@ -294,7 +296,12 @@ export class DuelSession {
    */
   claimTimeout(p) {
     this.send({ t: "timeout", player: p, claim: true });
-    this.timeout = setTimeout(() => !this.over && this.clock.running?.player === p && this.timeUp(p), REMOTE_GRACE_MS);
+    const expired = () => {
+      if (this.over || this.clock.running?.player !== p) return;
+      if (this.linkDown) return void (this.timeout = setTimeout(expired, 1000));
+      this.timeUp(p);
+    };
+    this.timeout = setTimeout(expired, REMOTE_GRACE_MS);
   }
 
   /** Il proprio tempo adesso, come va all'avversario. */
@@ -406,6 +413,7 @@ export class DuelSession {
     if (this.cfg.ranked) {
       this.cfg.ranked.onStatus = (text, kind = "ok") => toast(text, { kind, ms: 4000 });
       mux.on("rank-result", (m) => this.cfg.ranked.receiveResult(m));
+      mux.on("rank-turn", (m) => this.cfg.ranked.receiveTurn(m));
       this.onPageHide = () => {
         if (this.over) return;
         this.cfg.ranked.resign();
@@ -429,10 +437,56 @@ export class DuelSession {
       this.rematch.opp = true;
       this.updateRematch();
     });
+    this.offLink = mux.onLink?.((state, d) => this.onLink(state, d));
     this.offClose = mux.onClose((reason) => {
+      this.setLinkDown(false);
       this.opponentLeft("Connection closed: your opponent left");
-      this.whenCaughtUp(() => (this.surrendering ? this.surrendered() : this.finish({ winner: null, text: "Connection lost", sub: reason, rematch: false })));
+      this.whenCaughtUp(() => {
+        if (this.surrendering) return this.surrendered();
+        // Classificata, l'avversario non è tornato in tempo (resume-link.js): conta a chi toccava giocare.
+        if (mux.link?.expired) this.debt = { seq: this.seq, mine: this.waiting === "local", offline: mux.link.wasOffline };
+        if (this.debt?.offline) return this.finish({ winner: null, text: "Duel interrupted", sub: "Your connection dropped and the Duel could not resume", rematch: false });
+        if (this.debt && !this.debt.mine) return this.finish({ winner: this.cfg.me, text: "Your opponent did not come back", rematch: false });
+        this.finish({ winner: null, text: "Connection lost", sub: reason, rematch: false });
+      });
     });
+  }
+
+  // ---------------------------------------------------------------- collegamento caduto (classificate)
+
+  onLink(state, d) {
+    if (state === "down") this.setLinkDown(true);
+    else if (state === "up") {
+      this.setLinkDown(false);
+      if (!this.over) toast("Connected again: the Duel continues", { kind: "ok" });
+    } else this.renderLinkDown(d);
+  }
+
+  setLinkDown(down) {
+    if (down === !!this.linkDown) return;
+    if (down) {
+      this.linkDown = { since: performance.now() };
+      this.renderLinkDown({ left: null, online: true });
+      return;
+    }
+    // Il tempo passato senza collegamento non è dell'avversario.
+    const r = this.clock?.running;
+    if (r && r.player !== this.cfg.me) r.since += performance.now() - Math.max(this.linkDown.since, r.since);
+    this.linkDown = null;
+    this.linkBox?.remove();
+    this.linkBox = null;
+  }
+
+  renderLinkDown({ left, online }) {
+    if (!this.linkDown || this.over) return void this.linkBox?.remove();
+    const time = left == null ? "" : ` ${Math.floor(left / 60000)}:${String(Math.floor((left % 60000) / 1000)).padStart(2, "0")}`;
+    const text = !online
+      ? "You are offline: come back within 10 minutes, or you lose the Duel"
+      : this.waiting === "local"
+        ? `Connection lost: looking for ${this.cfg.names[1 - this.cfg.me]}. Make your move, it is sent as soon as they are back${time}`
+        : `Connection lost: waiting for ${this.cfg.names[1 - this.cfg.me]} to come back${time}. If you leave, you lose the Duel`;
+    if (!this.linkBox) this.view.el.append((this.linkBox = h("div.link-down", { role: "status" })));
+    this.linkBox.textContent = text;
   }
 
   /**
@@ -553,6 +607,8 @@ export class DuelSession {
       if (prompt.type === MSG.SELECT_IDLECMD || prompt.type === MSG.SELECT_BATTLECMD) this.view.pendulumSummon = false;
       this.trainer?.onPrompt(prompt);
       let who = this.cfg.controllers[prompt.player];
+      // Classificata: si firma che tocca a me, prima di scegliere (dentro un'azione annullabile vale la firma di prima).
+      if (who === "local" && this.mux && !this.pending) this.cfg.ranked?.myTurn(this.seq).catch((e) => console.warn("Ranked:", e.message));
       // Flag di test: il giocatore locale viene pilotato dall'IA (localStorage "ygoweb.autoplay").
       if (who === "local" && AUTOPLAY) who = "ai";
       let response;
@@ -726,6 +782,7 @@ export class DuelSession {
   finish({ winner, reason, text, sub, rematch = true, matchKill = false }) {
     if (this.over) return;
     this.over = true;
+    this.linkBox?.remove();
     const why = [text, sub].filter(Boolean).join(" · ");
     if (!this.voided) this.rankedEnd(winner, rematch);
     this.drawn = rematch && winner !== 0 && winner !== 1; // pareggio vero (non un collegamento perso)
@@ -775,7 +832,7 @@ export class DuelSession {
     if (!r) return;
     // Uscita o collegamento perso: se l'avversario ha già mandato la firma della sua sconfitta (è uscito lui),
     // la si controfirma; altrimenti vale l'abbandono.
-    if (!rematch && !r.pendingOpp) return void r.abandoned();
+    if (!rematch && !r.pendingOpp) return void r.abandoned(this.debt ?? null);
     const pk = !rematch ? r.me : winner === this.cfg.me ? r.me : winner === 1 - this.cfg.me ? r.opp : null;
     r.finished(pk);
     // Firma dell'avversario che non arriva (se n'è andato o non vuole firmare la sconfitta): vale l'abbandono,
@@ -983,6 +1040,7 @@ export class DuelSession {
     if (this.onPageHide) removeEventListener("pagehide", this.onPageHide);
     if (this.onPageHideNoSurrender) removeEventListener("pagehide", this.onPageHideNoSurrender);
     this.offClose?.();
+    this.offLink?.();
     this.clearSleeves?.();
     clearTimeout(this.timeout);
     clearInterval(this.tick);

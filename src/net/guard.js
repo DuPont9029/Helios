@@ -79,6 +79,7 @@ const SHAPES = {
   // Partite classificate (ELO): firme dello start e del risultato.
   "rank-start": (m) => isStr(m.sig, 128) && SIG.test(m.sig),
   "rank-result": (m) => isStr(m.hash, 64) && HEX64.test(m.hash) && isStr(m.sig, 128) && SIG.test(m.sig),
+  "rank-turn": (m) => isInt(m.seq, 0, 1e6) && isStr(m.sig, 128) && SIG.test(m.sig),
   reveal: (m) => isStr(m.rand, 64) && HEX64.test(m.rand),
   reject: (m) => isStr(m.reason, 2000),
   first: (m) => typeof m.hostFirst === "boolean",
