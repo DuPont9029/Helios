@@ -13,6 +13,7 @@ import { saveReplay } from "../data/replays.js";
 import { customCardsForSending, getCustomCard } from "../data/custom-cards.js";
 import { DuelSession } from "../duel/session.js";
 import { newSeries } from "../duel/series.js";
+import { deckList, sideErrors } from "../net/tcg-tour.js";
 import { ArbLink, RemoteEngine, joinArbiter, checkSeed, commitOf, dec } from "./arbiter-duel.js";
 
 const WHY = {
@@ -131,7 +132,7 @@ export async function playPrizeMatch(app, link, opts) {
     if (!end) return finish(null);
     if (end.over) return finish({ score: end.score, won: end.score[0] > end.score[1] }, end);
     // Side Deck per il duello dopo (dalla decklist registrata). Arrendersi da qui perde la partita.
-    const side = openSideEditor(deck, { banlist: o.banlist, allowUnofficial: o.allowUnofficial, pointCap: o.pointCap, game: series.game });
+    const side = openSideEditor(deck, { banlist: o.banlist, allowUnofficial: o.allowUnofficial, pointCap: o.pointCap, game: series.game, check: (x) => sideErrors(x, deckList(opts.list)) });
     const stop = new AbortController();
     const d = await Promise.race([side, al.nextAny(["end"], 60 * 60 * 1000, stop.signal).then((m) => ({ ended: m }), () => (stop.signal.aborted ? null : { ended: null }))]);
     stop.abort();

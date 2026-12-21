@@ -75,6 +75,8 @@ export class Prompter {
     // Mano dell'avversario: coperta, tranne le carte che un effetto gli ha appena mostrato (es. "guarda la mano").
     if (c.location === LOC.HAND) return this.view.isConfirmed(c.controller, c.sequence);
     if (c.location & LOC.ONFIELD) return !(c.position & POS.FACEDOWN);
+    // Bandite coperte: alcune scelte non dicono la posizione, la si prende dallo stato del campo.
+    if (c.location & LOC.REMOVED) return !((c.position ?? this.board.snapshot?.players[c.controller]?.removed[c.sequence]?.position ?? 0) & POS.FACEDOWN);
     return true;
   }
 

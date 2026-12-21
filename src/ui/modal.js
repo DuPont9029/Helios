@@ -43,6 +43,8 @@ export function openModal({ title, body = [], actions = [], dismissable = true, 
   }
   const onKey = (e) => {
     if (e.key !== "Escape" || !dismissable) return;
+    // Tolta dalla pagina finché è aperta un'altra schermata (es. l'editor della combo sotto il deck builder): Esc non è suo.
+    if (!backdrop.isConnected) return;
     // Esc chiude solo la finestra in cima: non quella sotto un'altra finestra o sotto il deck builder aperto sopra
     let next = backdrop.nextElementSibling;
     for (; next; next = next.nextElementSibling) if (next.matches(".side-editor-layer, .modal-backdrop:not(.closing)")) return;

@@ -13,8 +13,10 @@ import { finalizeEvent, getPublicKey, generateSecretKey } from "nostr-tools/pure
 import { wrapEvent, unwrapEvent, createRumor, createSeal } from "nostr-tools/nip59";
 import * as nip44 from "nostr-tools/nip44";
 import { settings } from "../data/settings.js";
-import { identity, toHex, fromHex } from "./identity.js";
+import { identity, canonical, toHex, fromHex } from "./identity.js";
 import { eloRelays } from "./elo.js";
+import { readRelays, publishTo } from "./relay-read.js";
+import { cleanName, cleanSynced, mergeSynced, presenceKeyOf, MAX_REQUESTS } from "./friends-merge.js";
 
 const KEY = "ygoweb.social";
 const KIND = 30078; // NIP-78: dati di un'applicazione
@@ -24,20 +26,21 @@ const MSG_TAG = "helios-social-v1";
 const HEARTBEAT_MS = 60 * 1000;
 const ONLINE_FOR_S = 150; // online se l'ultimo battito è più recente di così
 const INVITE_TTL_S = 120;
-const MAX_REQUESTS = 30;
+const MAX_WRAP = 60000; // caratteri di un messaggio cifrato: chi lo riceve scarta quelli più grandi
 const HEX64 = /^[0-9a-f]{64}$/;
 const ROOM = /^[A-HJ-NP-Z2-9]{8}$/;
 const TWO_DAYS = 2 * 24 * 3600;
+const INBOX_S = 3 * 24 * 3600; // messaggi riletti dai relay: quanto vale una richiesta di pagamento (net/names.js)
 
 const now = () => Math.floor(Date.now() / 1000);
-const cleanName = (n) => String(n ?? "").replace(/\s+/g, " ").trim().slice(0, 40) || "Duelist";
 
 // ---------------------------------------------------------------- stato nel browser
 
 /**
  * { updated, name, presenceSk, friends: [{ pk, name, status: "friend"|"sent", presence, since }],
- *   requests: [{ pk, name, presence, at }], recent: [{ pk, name, at }], seen: [id] }
- * updated: ora dell'ultima modifica (ms) per la sincronizzazione; recent e seen restano solo qui.
+ *   requests: [{ pk, name, presence, at }], removed e declined: [{ pk, at }], recent: [{ pk, name, at }], seen: [id] }
+ * updated: ora dell'ultima modifica (ms) per la sincronizzazione; recent e seen restano solo qui, come synced (la lista
+ * dei relay è stata letta: prima di allora la nostra non si pubblica) e dirty (modifiche non ancora sui relay).
  */
 function load() {
   let v = null;
@@ -45,11 +48,11 @@ function load() {
     v = JSON.parse(localStorage.getItem(KEY) || "null");
   } catch { /* storage non leggibile */ }
   if (!v || v.owner !== identity().pk) v = { owner: identity().pk, updated: 0 };
-  v.friends = Array.isArray(v.friends) ? v.friends.filter((f) => HEX64.test(f?.pk)) : [];
-  v.requests = Array.isArray(v.requests) ? v.requests.filter((f) => HEX64.test(f?.pk)) : [];
-  v.recent = Array.isArray(v.recent) ? v.recent.filter((f) => HEX64.test(f?.pk)) : [];
+  Object.assign(v, cleanSynced(v, v.owner));
+  v.recent = Array.isArray(v.recent) ? v.recent.filter((f) => HEX64.test(f?.pk ?? "")) : [];
   v.seen = Array.isArray(v.seen) ? v.seen : [];
-  if (!HEX64.test(v.presenceSk ?? "")) v.presenceSk = toHex(generateSecretKey());
+  v.dirty ??= v.updated > 0;
+  v.presenceSk ??= toHex(generateSecretKey());
   return v;
 }
 
@@ -79,8 +82,9 @@ export function onSocialChange(fn) {
 /** Modifica della parte sincronizzata (amici, richieste, chiave di presenza): si salva e si pubblica. */
 function touch() {
   state.updated = Date.now();
+  state.dirty = true;
   persist();
-  schedulePublishProfile();
+  scheduleSync();
   notify();
 }
 
@@ -99,70 +103,132 @@ function publish(ev, extra = []) {
 // ---------------------------------------------------------------- profilo sincronizzato
 
 const selfKey = () => nip44.v2.utils.getConversationKey(sk(), identity().pk);
-const synced = () => ({ v: 1, updated: state.updated, name: settings.name, presenceSk: state.presenceSk, friends: state.friends, requests: state.requests });
+/** Quello che si confronta tra i browser (il nome e l'ora non contano). */
+const shared = (v) => ({ presenceSk: v.presenceSk, presenceSkAt: v.presenceSkAt, friends: v.friends, requests: v.requests, removed: v.removed, declined: v.declined });
+const same = (a, b) => canonical(shared(a)) === canonical(shared(b));
 
 let profileTimer = 0;
-function schedulePublishProfile() {
+let lastSync = 0;
+function scheduleSync(ms = 1500) {
   clearTimeout(profileTimer);
-  profileTimer = setTimeout(publishProfile, 1500);
-}
-async function publishProfile() {
-  if (!pool) return;
-  const ev = finalizeEvent({ kind: KIND, created_at: now(), tags: [["d", PROFILE_D]], content: nip44.v2.encrypt(JSON.stringify(synced()), selfKey()) }, sk());
-  await publish(ev);
+  profileTimer = setTimeout(() => {
+    profileTimer = 0;
+    syncProfile().catch((e) => console.warn("Friends sync:", e));
+  }, ms);
 }
 
-/** Scarica il profilo dai relay: se è più recente di quello qui lo si usa, altrimenti si pubblica il nostro. */
-export async function syncProfile() {
+let syncing = Promise.resolve();
+/**
+ * Allinea la lista amici con quella dei relay: si legge, si uniscono (net/friends-merge.js) e si pubblica solo sui relay
+ * letti fino in fondo che ne hanno una diversa. Su un browser nuovo un messaggio può arrivare prima della lista vera:
+ * finché non si sa se ce n'è una non si pubblica niente, e si riprova.
+ */
+export function syncProfile() {
+  syncing = syncing.catch(() => {}).then(syncOnce);
+  return syncing;
+}
+async function syncOnce() {
   if (!pool) return;
-  const { pk } = identity();
-  const evs = await pool.querySync(relays(), { kinds: [KIND], authors: [pk], "#d": [PROFILE_D] }, { maxWait: 6000 }).catch(() => []);
-  if (identity().pk !== pk) return;
-  let best = null;
-  for (const ev of evs) {
-    if (ev.pubkey !== pk || ev.content.length > 200000) continue;
+  const { pk, made } = identity();
+  const using = pool;
+  lastSync = Date.now();
+  const { byRelay, events, all } = await readRelays(using, relays(), { kinds: [KIND], authors: [pk], "#d": [PROFILE_D] }, { ms: 6000 });
+  if (pool !== using || identity().pk !== pk) return;
+  const open = (ev) => {
+    if (ev.pubkey !== pk || ev.content.length > 200000) return null;
     try {
       const p = JSON.parse(nip44.v2.decrypt(ev.content, selfKey()));
-      if (p?.v === 1 && Number.isFinite(p.updated) && (!best || p.updated > best.updated)) best = p;
-    } catch { /* non è nostro o è rovinato */ }
-  }
-  if (best && best.updated > state.updated) {
-    const ok = (f) => f && HEX64.test(f.pk) && f.pk !== pk;
-    state.friends = (Array.isArray(best.friends) ? best.friends : []).filter(ok).map((f) => ({
-      pk: f.pk, name: cleanName(f.name), status: f.status === "sent" ? "sent" : "friend", presence: HEX64.test(f.presence ?? "") ? f.presence : null, presenceAt: Number(f.presenceAt) || 0, since: Number(f.since) || 0,
-    }));
-    state.requests = (Array.isArray(best.requests) ? best.requests : []).filter(ok).slice(0, MAX_REQUESTS).map((f) => ({ pk: f.pk, name: cleanName(f.name), presence: HEX64.test(f.presence ?? "") ? f.presence : null, at: Number(f.at) || 0 }));
-    if (HEX64.test(best.presenceSk ?? "")) state.presenceSk = best.presenceSk;
-    state.updated = best.updated;
-    if (typeof best.name === "string" && best.name.trim()) settings.name = cleanName(best.name).slice(0, 24);
-    persist();
+      return p?.v === 1 && Number.isFinite(p.updated) ? { ...cleanSynced(p, pk), name: p.name } : null;
+    } catch {
+      return null; // non è nostro o è rovinato
+    }
+  };
+  const docs = events.map(open).filter(Boolean);
+  // Niente trovato: è un profilo senza lista solo se hanno risposto tutti (o quasi, se la chiave è nata in questo browser).
+  if (!docs.length && !state.synced && !all && !(made && byRelay.size > relays().length / 2)) return;
+  const first = !state.synced;
+  const before = cleanSynced(state, pk);
+  const best = docs.reduce((a, b) => (!a || b.updated > a.updated ? b : a), null);
+  const merged = mergeSynced(before, docs, !first);
+  if (best && best.updated > state.updated && typeof best.name === "string" && best.name.trim()) settings.name = cleanName(best.name).slice(0, 24);
+  const changed = !same(before, merged);
+  if (changed) Object.assign(state, merged);
+  state.synced = true;
+  state.presenceSk ??= toHex(generateSecretKey());
+  if (best && same(best, state)) state.updated = best.updated;
+  else if (best || state.updated) state.updated = Math.max(Date.now(), (best?.updated ?? 0) + 1);
+  persist();
+  if (changed) {
     subscribePresence();
-    // messaggi di amici appena scaricati (es. richieste di pagamento) rimessi da parte da unsee(): si rileggono
-    openInbox();
     notify();
-  } else if (state.updated && (!best || best.updated < state.updated)) await publishProfile();
+    if (before.presenceSk !== state.presenceSk) {
+      // La chiave di presenza è quella dei relay: gli amici aggiunti qui prima di leggerla hanno ricevuto l'altra.
+      for (const f of state.friends) if (f.status === "friend" && !best?.friends.some((x) => x.pk === f.pk)) sendTo(f.pk, { t: "presence-key", presence: state.presenceSk });
+      heartbeat();
+    }
+    // Richieste di chi era già amico, arrivate prima della lista: gli serve di nuovo la nostra chiave.
+    for (const r of before.requests) {
+      const f = friend(r.pk);
+      if (f?.status !== "friend" || before.friends.some((x) => x.pk === r.pk && x.status === "friend")) continue;
+      setPresence(f, r.presence, r.at);
+      sendToNow(r.pk, { t: "friend-accept", presence: state.presenceSk });
+    }
+  }
+  // messaggi arrivati prima della lista (es. richieste di pagamento di amici) rimessi da parte da unsee(): si rileggono
+  if (first || changed) openInbox();
+  if (!state.updated) return; // profilo nuovo, niente da salvare
+  // Pubblicazione, solo dove si è letto (gli altri relay possono avere una lista che non si è vista).
+  const version = state.updated;
+  const content = JSON.stringify({ v: 1, updated: version, name: settings.name, ...shared(state) });
+  const done = await Promise.all([...byRelay].map(([url, evs]) => {
+    if (evs.some((ev) => { const d = open(ev); return d && same(d, state); })) return true;
+    const created = Math.max(now(), ...evs.map((ev) => ev.created_at + 1));
+    return publishTo(using, url, finalizeEvent({ kind: KIND, created_at: created, tags: [["d", PROFILE_D]], content: nip44.v2.encrypt(content, selfKey()) }, sk()));
+  }));
+  if (pool !== using || identity().pk !== pk) return;
+  if (done.some(Boolean) && state.updated === version) state.dirty = false;
+  persist();
 }
 
 // ---------------------------------------------------------------- messaggi tra giocatori (NIP-59)
 
 /** Manda un messaggio cifrato a un giocatore; restituisce quanti relay l'hanno accettato. */
 function sendTo(pk, msg, extra) {
+  return deliver(() => wrapEvent({ kind: KIND, created_at: now(), tags: [["t", MSG_TAG]], content: JSON.stringify({ ...msg, name: cleanName(settings.name) }) }, sk(), pk), extra);
+}
+
+/** Pubblica il messaggio che fa wrap(); 0 se non si può (chiave non valida, o più grande di quello che si accetta). */
+function deliver(wrap, extra) {
   if (!pool) return Promise.resolve(0);
-  const ev = wrapEvent({ kind: KIND, created_at: now(), tags: [["t", MSG_TAG]], content: JSON.stringify({ ...msg, name: cleanName(settings.name) }) }, sk(), pk);
-  return publish(ev, extra);
+  try {
+    const ev = wrap();
+    if (ev.content.length > MAX_WRAP) throw new Error("the message is too big");
+    return publish(ev, extra);
+  } catch (e) {
+    console.warn("Message not sent:", e.message);
+    return Promise.resolve(0);
+  }
 }
 
 /**
  * Come sendTo, ma il gift wrap ha l'ora vera invece di una a caso negli ultimi due giorni: l'inbox legge gli ultimi
- * due giorni, così un amico offline trova il messaggio per tutto quel tempo (mazzi condivisi).
+ * due giorni, così un amico offline trova il messaggio per tutto quel tempo (mazzi condivisi, richieste di amicizia e di
+ * pagamento).
  */
-function sendToNow(pk, msg) {
-  if (!pool) return Promise.resolve(0);
+const sendToNow = (pk, msg) => deliver(() => wrapNow(pk, msg));
+/** true se il messaggio sta nella misura che chi lo riceve accetta. */
+export function messageFits(pk, msg) {
+  try {
+    return wrapNow(pk, msg).content.length <= MAX_WRAP;
+  } catch {
+    return false; // oltre il massimo di NIP-44
+  }
+}
+function wrapNow(pk, msg) {
   const rumor = createRumor({ kind: KIND, created_at: now(), tags: [["t", MSG_TAG]], content: JSON.stringify({ ...msg, name: cleanName(settings.name) }) }, sk());
   const seal = createSeal(rumor, sk(), pk);
   const wk = generateSecretKey();
-  const wrap = finalizeEvent({ kind: 1059, created_at: now(), tags: [["p", pk]], content: nip44.v2.encrypt(JSON.stringify(seal), nip44.v2.utils.getConversationKey(wk, pk)) }, wk);
-  return publish(wrap);
+  return finalizeEvent({ kind: 1059, created_at: now(), tags: [["p", pk]], content: nip44.v2.encrypt(JSON.stringify(seal), nip44.v2.utils.getConversationKey(wk, pk)) }, wk);
 }
 
 const friend = (pk) => state.friends.find((f) => f.pk === pk);
@@ -188,7 +254,7 @@ function unsee(id) {
 function seen(id) {
   if (state.seen.includes(id)) return true;
   state.seen.push(id);
-  if (state.seen.length > 600) state.seen.splice(0, state.seen.length - 600);
+  if (state.seen.length > 1000) state.seen.splice(0, state.seen.length - 1000);
   persist();
   return false;
 }
@@ -207,7 +273,7 @@ export const onFriendRequest = (fn) => (handlers.request.add(fn), () => handlers
 const emit = (set, v) => set.forEach((fn) => fn(v));
 
 function receive(wrap) {
-  if (wrap.content.length > 60000 || seen(wrap.id)) return;
+  if (wrap.content.length > MAX_WRAP || seen(wrap.id)) return;
   let rumor;
   try {
     rumor = unwrapEvent(wrap, sk());
@@ -225,25 +291,31 @@ function receive(wrap) {
   const from = rumor.pubkey;
   const at = Number(rumor.created_at) || 0;
   const name = cleanName(m.name);
-  const presence = HEX64.test(m.presence ?? "") ? m.presence : null;
+  const presence = presenceKeyOf(m.presence);
   const f = friend(from);
+  // Lista amici non ancora letta dai relay (browser nuovo): può essere un amico, si rilegge dopo averla letta.
+  if (!f && !state.synced && ["friend-accept", "friend-remove", "presence-key"].includes(m.t)) return unsee(wrap.id);
   switch (m.t) {
     case "friend-request": {
-      if (f && f.since > at * 1000) return; // richiesta vecchia, l'amicizia è stata rifatta dopo
+      // Richiesta vecchia, l'amicizia è stata rifatta dopo. Se la nostra aspetta ancora vale lo stesso (ci si è aggiunti
+      // a vicenda senza saperlo), a meno che dopo la sua richiesta l'amicizia sia stata tolta.
+      if (f && f.since > at * 1000 && (f.status !== "sent" || goneAt("removed", from) >= at * 1000)) return;
       if (f?.status === "sent") {
-        // Ci eravamo già aggiunti a vicenda: siamo amici.
+        // Ci eravamo già aggiunti a vicenda: siamo amici. Glielo si conferma: la nostra richiesta può non essergli arrivata.
         Object.assign(f, { status: "friend", name });
         setPresence(f, presence, at);
         touch();
         subscribePresence();
+        sendToNow(from, { t: "friend-accept", presence: state.presenceSk });
       } else if (f) {
         // Già amici (l'altro ha cambiato browser o ci ha riaggiunto): gli serve di nuovo la nostra chiave.
         f.name = name;
         setPresence(f, presence, at);
         touch();
         subscribePresence();
-        if (at > now() - 600) sendTo(from, { t: "friend-accept", presence: state.presenceSk });
+        if (at > now() - 600) sendToNow(from, { t: "friend-accept", presence: state.presenceSk });
       } else {
+        if (goneAt("declined", from) >= at * 1000) return; // già rifiutata (magari in un altro browser)
         const old = state.requests.find((r) => r.pk === from);
         if (old) Object.assign(old, { name, presence, at });
         else {
@@ -265,9 +337,11 @@ function receive(wrap) {
     case "friend-remove":
       if (f && f.since < at * 1000) {
         state.friends = state.friends.filter((x) => x.pk !== from);
+        gone("removed", from, at * 1000);
         rotatePresence();
       }
       state.requests = state.requests.filter((r) => r.pk !== from);
+      gone("declined", from, at * 1000);
       touch();
       return;
     case "presence-key":
@@ -300,7 +374,7 @@ function receive(wrap) {
     case "name-paid":
       // un amico chiede di pagargli username o card on-chain (net/names.js), o dice di averlo fatto: solo amici e messaggi
       // recenti (le autorizzazioni firmate scadono comunque)
-      if (at <= now() - 3 * 24 * 3600) return;
+      if (at <= now() - INBOX_S) return;
       // Amici non ancora scaricati dal profilo (browser nuovo): il messaggio si rilegge alla prossima connessione.
       if (!isFriend(from)) return unsee(wrap.id);
       // Il gestore (ui/username.js) si registra solo dopo il controllo dello username su Ethereum, qualche secondo
@@ -362,6 +436,8 @@ export const onDirect = (fn) => (handlers.direct.add(fn), () => handlers.direct.
 /** Messaggio cifrato a un giocatore qualunque (matchmaking). */
 /** extra: altri relay su cui pubblicarlo (es. quelli da cui arriva l'annuncio dell'altro, se usa relay diversi). */
 export const sendDirect = (pk, msg, extra) => sendTo(pk, msg, extra);
+/** Messaggio che deve arrivare anche a chi è offline da giorni (richieste di pagamento, ui/username.js). */
+export const sendLasting = (pk, msg) => sendToNow(pk, msg);
 /** Evento firmato con la chiave del giocatore, pubblicato sui relay. */
 export const publishSigned = (tmpl) => publish(finalizeEvent(tmpl, sk()));
 /** Relay da cui è arrivato un evento (per la schermata del matchmaking). */
@@ -385,16 +461,31 @@ function cleanRules(r) {
 
 // ---------------------------------------------------------------- amici
 
+/** La chiave pubblica è un punto della curva (se no non le si può scrivere). */
+function usableKey(pk) {
+  try {
+    return !!nip44.v2.utils.getConversationKey(sk(), pk);
+  } catch {
+    return false;
+  }
+}
+
+/** Chi si è tolto (removed) o rifiutato (declined), con l'ora: gli altri browser del profilo non lo rimettono. */
+const goneAt = (list, pk) => state[list].find((x) => x.pk === pk)?.at ?? 0;
+function gone(list, pk, at = Date.now()) {
+  state[list] = [{ pk, at: Math.max(at, goneAt(list, pk)) }, ...state[list].filter((x) => x.pk !== pk)];
+}
+
 /** Aggiunge un amico (chiave pubblica esadecimale): gli arriva la richiesta, è amico quando accetta. */
 export async function addFriend(pk, name = "") {
-  if (!HEX64.test(pk)) throw new Error("Not a valid player key");
+  if (!HEX64.test(pk) || !usableKey(pk)) throw new Error("Not a valid player key");
   if (pk === identity().pk) throw new Error("That is your own friend code");
   const req = state.requests.find((r) => r.pk === pk);
   if (req) return acceptRequest(pk);
   if (friend(pk)) throw new Error("Already in your friends list");
   state.friends.push({ pk, name: cleanName(name || state.recent.find((r) => r.pk === pk)?.name), status: "sent", presence: null, since: Date.now() });
   touch();
-  const n = await sendTo(pk, { t: "friend-request", presence: state.presenceSk });
+  const n = await sendToNow(pk, { t: "friend-request", presence: state.presenceSk });
   if (!n) throw new Error("The Nostr relays did not answer: the request will not arrive. Try again later.");
 }
 
@@ -406,10 +497,11 @@ export async function acceptRequest(pk) {
   state.friends.push({ pk, name: r.name, status: "friend", presence: r.presence, presenceAt: r.at, since: Date.now() });
   touch();
   subscribePresence();
-  await sendTo(pk, { t: "friend-accept", presence: state.presenceSk });
+  await sendToNow(pk, { t: "friend-accept", presence: state.presenceSk });
 }
 
 export function declineRequest(pk) {
+  gone("declined", pk);
   state.requests = state.requests.filter((x) => x.pk !== pk);
   touch();
 }
@@ -418,6 +510,7 @@ export function declineRequest(pk) {
 export async function removeFriend(pk) {
   if (!friend(pk)) return;
   state.friends = state.friends.filter((x) => x.pk !== pk);
+  gone("removed", pk);
   sendTo(pk, { t: "friend-remove" });
   rotatePresence();
   touch();
@@ -426,6 +519,7 @@ export async function removeFriend(pk) {
 /** Chiave di presenza nuova, mandata agli amici rimasti. */
 function rotatePresence() {
   state.presenceSk = toHex(generateSecretKey());
+  state.presenceSkAt = Date.now();
   persist();
   for (const f of state.friends) if (f.status === "friend") sendTo(f.pk, { t: "presence-key", presence: state.presenceSk });
   heartbeat();
@@ -482,7 +576,14 @@ function subscribePresence() {
   if (!pool) return;
   // Chiave di presenza → amico.
   const byKey = new Map();
-  for (const f of state.friends) if (f.status === "friend" && f.presence) byKey.set(presencePk(f.presence), f);
+  for (const f of state.friends) {
+    if (f.status !== "friend" || !f.presence) continue;
+    try {
+      byKey.set(presencePk(f.presence), f);
+    } catch {
+      f.presence = null; // chiave fuori dalla curva: di questo amico non si vede la presenza, il resto funziona
+    }
+  }
   if (!byKey.size) return;
   presenceSub = pool.subscribeMany(relays(), { kinds: [KIND], authors: [...byKey.keys()], "#d": [PRESENCE_D] }, {
     onevent(ev) {
@@ -546,7 +647,7 @@ let inboxGuard = 0;
  * iscrizioni chiedendo solo gli eventi più nuovi dell'ultimo ricevuto (since = lastEmitted + 1), ma i gift wrap
  * hanno di proposito una data casuale fino a 2 giorni prima (NIP-59): dopo una riconnessione il relay scartava quasi
  * tutti i messaggi nuovi (offerte del matchmaking, inviti, richieste di amicizia). Per questa iscrizione l'ultimo
- * evento ricevuto non si ricorda, così riparte sempre dai 2 giorni prima; i doppioni li toglie seen().
+ * evento ricevuto non si ricorda, così riparte sempre da 3 giorni prima; i doppioni li toglie seen().
  */
 function guardInbox() {
   for (const relay of pool?.relays?.values() ?? []) {
@@ -559,7 +660,7 @@ function guardInbox() {
 }
 function openInbox() {
   const old = inbox;
-  inbox = pool.subscribeMany(relays(), { kinds: [1059], "#p": [identity().pk], since: now() - TWO_DAYS - 600 }, { onevent: receive });
+  inbox = pool.subscribeMany(relays(), { kinds: [1059], "#p": [identity().pk], since: now() - INBOX_S - 600 }, { onevent: receive });
   old?.close();
   guardInbox();
 }
@@ -587,14 +688,19 @@ export function startSocial({ status, watch } = {}) {
   inboxGuard = setInterval(guardInbox, 1000);
   subscribePresence();
   heartbeat();
-  syncProfile().catch((e) => console.warn("Friends sync:", e));
+  scheduleSync(0);
   // Gli amici diventano "offline" da soli quando i battiti smettono di arrivare.
-  tick = setInterval(notify, 30000);
+  tick = setInterval(() => {
+    notify();
+    // modifiche non ancora sui relay, o lista mai letta: si riprova
+    if ((state.dirty || !state.synced) && !profileTimer && Date.now() - lastSync > 60000) scheduleSync(0);
+  }, 30000);
 }
 
 export function stopSocial() {
   clearTimeout(heartbeatTimer);
   clearTimeout(profileTimer);
+  profileTimer = 0;
   clearInterval(tick);
   clearInterval(inboxGuard);
   inbox?.close();

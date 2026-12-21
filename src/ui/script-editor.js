@@ -4,19 +4,20 @@
 // personalizzate) scelti con il deck builder, da cui copiare o inserire le parti che servono.
 // Lo script e i testi degli effetti (aux.Stringid) si salvano da soli mentre si scrive.
 import { h, clear, icon } from "./dom.js";
-import { toast } from "./modal.js";
+import { toast, confirmModal } from "./modal.js";
 import { cardFace } from "./card.js";
 import { getCard, cardName, DATA_URL } from "../data/db.js";
 import { TYPE, DUEL_MODES } from "../core/constants.js";
 import { STANDALONE, loadArchive, archiveText } from "../data/bundle.js";
 import { EngineClient } from "../duel/engine-client.js";
-import { saveCustomCard, getCustomCard, isCustomCode, defaultScript, cleanCard, cardRow } from "../data/custom-cards.js";
+import { ownCustomCard, getCustomCard, isCustomCode, defaultScript, cleanCard, cardRow, MAX_SCRIPT } from "../data/custom-cards.js";
+import { cardSaver } from "./card-saver.js";
 import { createLuaEditor } from "./lua-editor.js";
 import { openCardCollector } from "./editor.js";
 
 /** Script di una carta: quello della carta personalizzata o il file ufficiale (dati del client). */
 export async function cardScript(code) {
-  if (isCustomCode(code)) return getCustomCard(code)?.script || null;
+  if (isCustomCode(code)) return (ownCustomCard(code) ?? getCustomCard(code))?.script || null;
   const c = getCard(code);
   for (const x of [code, c?.alias].filter(Boolean)) {
     const name = `script/c${x}.lua`;
@@ -34,26 +35,16 @@ export async function cardScript(code) {
  * Pagina dello script di una carta. onBack(card): torna all'editor della carta (con la carta aggiornata).
  */
 export async function showScriptPage(app, card, { onBack }) {
-  let c = structuredClone(card);
+  const c = structuredClone(card);
   const root = clear(app.root);
   const status = h("span.muted.small.cc-saved", "Saved");
-  let saveTimer = 0;
-  const saveSoon = () => {
-    status.textContent = "Saving…";
-    clearTimeout(saveTimer);
-    saveTimer = setTimeout(async () => {
-      try {
-        c = await saveCustomCard(c);
-        status.textContent = "Saved";
-      } catch (e) {
-        status.textContent = e.message;
-      }
-    }, 600);
-  };
-  const flush = async () => {
-    clearTimeout(saveTimer);
-    c = await saveCustomCard(c);
-    return c;
+  const saver = cardSaver(c, { status: (t) => (status.textContent = t), wait: 600 });
+  const saveSoon = () => saver.touch();
+  /** Torna alla carta. Se non si riesce a salvare (es. script troppo lungo) si resta qui, salvo conferma. */
+  const back = async () => {
+    if (!(await saver.flush()) && !(await confirmModal("Leave without saving?", `${status.textContent}\n\nThe last changes to the script will be lost.`, "Leave", "Stay", { danger: true }))) return;
+    saver.drop();
+    onBack(ownCustomCard(c.code) ?? c);
   };
 
   const mainBox = h("div.se-editor");
@@ -76,7 +67,7 @@ export async function showScriptPage(app, card, { onBack }) {
       "div.page.se-page",
       h(
         "div.page-head",
-        h("button.btn.ghost.round.page-back", { title: "Back to the card", onclick: async () => onBack(await flush()) }, icon("chevron_left")),
+        h("button.btn.ghost.round.page-back", { title: "Back to the card", onclick: back }, icon("chevron_left")),
         h("span.se-card", cardFace(c.code)),
         h("h1", `Script: ${c.name}`),
         status,
@@ -84,7 +75,7 @@ export async function showScriptPage(app, card, { onBack }) {
           "div.page-tools",
           templates,
           h("button.btn", { title: "Load the script in the Duel engine and show its errors", onclick: () => check() }, icon("bug_report"), " Check script"),
-          h("button.btn.primary", { onclick: async () => onBack(await flush()) }, icon("check"), " Done")
+          h("button.btn.primary", { onclick: back }, icon("check"), " Done")
         )
       ),
       h(
@@ -114,6 +105,7 @@ export async function showScriptPage(app, card, { onBack }) {
   const main = await createLuaEditor(mainBox, {
     value: c.script || autoScript(c),
     onChange: (v) => {
+      if (v === (c.script || autoScript(c))) return; // nessuna modifica
       c.script = v;
       // scritto a mano: non segue più il tipo della carta
       if (v !== autoScript(c)) c.scriptAuto = false;
@@ -366,6 +358,8 @@ end
 export async function checkScript(card) {
   const c = cleanCard(card);
   if (!c) return { ok: false, errors: ["Invalid card data"] };
+  // cleanCard lo taglierebbe: il motore controllerebbe uno script diverso
+  if ((card.script ?? "").length > MAX_SCRIPT) return { ok: false, errors: [`The script is too long: ${card.script.length} characters, at most ${MAX_SCRIPT}`] };
   const engine = new EngineClient();
   try {
     await engine.call("init", { dataUrl: DATA_URL, archive: STANDALONE ? (await loadArchive()).bytes : null });
@@ -373,7 +367,8 @@ export async function checkScript(card) {
     const extra = !!(c.type & (TYPE.FUSION | TYPE.SYNCHRO | TYPE.XYZ | TYPE.LINK));
     const deck = { main: extra ? [] : [c.code, c.code, c.code], extra: extra ? [c.code] : [] };
     const res = await engine.call("start", { flags: String(DUEL_MODES.MR5.flags), seed: ["1", "2", "3", "4"], lp: 8000, hand: 3, draw: 1, decks: [deck, deck] });
-    const errors = [...new Set((res.logs ?? []).map((l) => l.text).filter((t) => /error|attempt|nil|unexpected|expected/i.test(t)))];
+    // Tipo 0 = errore del core, qualunque sia il testo (es. "Parameter 2 should be Int"); 1 = Debug.Message, 2 = traccia.
+    const errors = [...new Set((res.logs ?? []).filter((l) => l.type === 0).map((l) => l.text))];
     return { ok: !errors.length, errors };
   } catch (e) {
     return { ok: false, errors: [e.message] };

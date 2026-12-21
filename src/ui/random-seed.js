@@ -114,10 +114,14 @@ export function newRandomProfile() {
           if (!full) return;
           const bytes = await trng.take(16);
           trng.stop();
-          newIdentity(bytes);
+          try {
+            newIdentity(bytes);
+            created = true;
+          } catch (e) {
+            toast(e.message, { kind: "error", ms: 8000 }); // non salvato: resta il profilo di prima
+          }
           bytes.fill(0);
-          created = true;
-          close(true);
+          close(created);
         },
       },
     ],

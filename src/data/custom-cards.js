@@ -21,7 +21,7 @@ export const CARD_PREFIX = "HELIOS-CARD:";
 export const SOURCE_CUSTOM = 3;
 
 // Limiti (anche per quelle che arrivano dall'avversario): script e artwork restano piccoli.
-const MAX_SCRIPT = 32_000;
+export const MAX_SCRIPT = 32_000;
 // Artwork salvato qui alla qualità migliore (fino a 1200 px); a chi lo riceve arriva ridotto (customCardsForSending).
 const MAX_ART = 2_500_000; // caratteri del data URL
 const MAX_PEND = 1000;
@@ -171,6 +171,29 @@ export const customCards = () => [...local.values()].sort((a, b) => b.updated - 
 
 export const getCustomCard = (code) => remote.get(code) ?? local.get(code) ?? null;
 
+/**
+ * La propria carta salvata qui (null se non c'è), anche quando in questa sessione vale una versione ricevuta
+ * dall'avversario o da un replay (getCustomCard): negli editor si lavora solo su questa.
+ */
+export const ownCustomCard = (code) => local.get(code) ?? null;
+
+/** La carta com'è nell'archivio del browser adesso (può averla cambiata un'altra scheda), o null. */
+export async function storedCustomCard(code) {
+  return cleanCard(await idbDo("readonly", (s) => s.get(code)));
+}
+
+/**
+ * Tornano a valere le proprie carte al posto delle versioni ricevute (duello o replay finito, partita nuova): così la
+ * versione che si manda all'avversario è quella che si gioca. Le carte ricevute che qui non ci sono restano.
+ */
+export async function restoreOwnCards() {
+  for (const code of [...remote.keys()]) {
+    if (!local.has(code)) continue;
+    remote.delete(code);
+    await register(local.get(code));
+  }
+}
+
 /** Archetipi personalizzati conosciuti (delle proprie carte e di quelle ricevute): [{ code, name }]. */
 export const customArchetypes = () => [...customSetnames].map(([code, name]) => ({ code, name }));
 export const isCustomSetcode = (code) => customSetnames.has(code);
@@ -204,8 +227,12 @@ export function newCustomCode() {
 // (net/custom-cards-sync.js, che ascolta questo evento).
 const changed = (code, deleted = false) => window.dispatchEvent(new CustomEvent("helios-custom-card", { detail: { code, deleted } }));
 
-/** Salva (nuova o modificata) e la mette nel database. Restituisce la carta salvata. */
+/**
+ * Salva (nuova o modificata) e la mette nel database. Restituisce la carta salvata. Uno script troppo lungo è un
+ * errore: cleanCard lo taglierebbe (il limite vale per tutti i client, anche per chi riceve la carta).
+ */
 export async function saveCustomCard(raw) {
+  if (typeof raw?.script === "string" && raw.script.length > MAX_SCRIPT) throw new Error(`Not saved: the Lua script is too long (${raw.script.length.toLocaleString("en")} characters, at most ${MAX_SCRIPT.toLocaleString("en")})`);
   const c = await storeCustomCard({ ...raw, updated: Date.now() });
   changed(c.code);
   return c;
@@ -247,10 +274,14 @@ export async function useRemoteCards(list, sent = []) {
     if (!c) continue;
     const mine = cleanCard(sent.find((x) => x?.code === c.code));
     if (mine && newer(mine, c)) {
-      // vale la mia (anche per lui): torna quella, se prima ne era registrata un'altra
-      if (remote.has(c.code)) {
-        remote.delete(c.code);
-        if (local.has(c.code)) await register(local.get(c.code));
+      // vale quella che ho mandato (anche per lui): la mia salvata qui se è la stessa, se no proprio quella mandata
+      const own = local.get(c.code);
+      const same = (x) => JSON.stringify({ ...x, art: null, notes: "" });
+      if (own && same(own) === same(mine)) {
+        if (remote.delete(c.code)) await register(own);
+      } else {
+        remote.set(c.code, mine);
+        await register(mine);
       }
       continue;
     }
@@ -321,9 +352,9 @@ const toB64 = (bytes) => {
 };
 const fromB64 = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
 
-/** Codice di una o più carte (con script e artwork). */
+/** Codice di una o più carte (con script e artwork, senza le note private). */
 export async function cardsToCode(cards) {
-  const json = new TextEncoder().encode(JSON.stringify({ v: 1, cards }));
+  const json = new TextEncoder().encode(JSON.stringify({ v: 1, cards: cards.map((c) => ({ ...c, notes: "" })) }));
   return CARD_PREFIX + toB64(await pipe(json, new CompressionStream("gzip")));
 }
 

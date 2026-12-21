@@ -66,11 +66,18 @@ function open(keys, ev, members) {
   try {
     const rec = JSON.parse(nip44.v2.decrypt(ev.content, keys.key));
     if (!rec || typeof rec.type !== "string") return null;
-    return { ...rec, pk: ev.pubkey, created: ev.created_at };
+    // seen, unsure: solo locali (tcg-tour.js), mai dal contenuto del record.
+    return { ...rec, pk: ev.pubkey, created: ev.created_at, eid: ev.id, seen: undefined, unsure: undefined };
   } catch {
     return null;
   }
 }
+/** Un evento appena pubblicato come record, uguale a come lo leggono gli altri. */
+export const openRecord = (keys, ev) => open(keys, ev, { has: () => true });
+
+/** Ordine dei record uguale per tutti (mai quello di arrivo): data dell'evento, data del record, chiave, id. */
+export const recordOrder = (a, b) => (a.created ?? 0) - (b.created ?? 0) || (+a.at || 0) - (+b.at || 0) || text(a.pk, b.pk) || text(a.eid, b.eid);
+const text = (a = "", b = "") => (a < b ? -1 : a > b ? 1 : 0);
 
 /** Tutti i record del torneo (dai relay e quelli ancora nel browser). members: chiavi dei partecipanti. */
 export async function fetchRecords(keys, members) {
@@ -89,13 +96,14 @@ export function watchRecords(keys, members, onRecord) {
   });
 }
 
-/** Per ogni (autore, tipo, id) l'ultimo record. */
+/** Per ogni (autore, tipo, id) l'ultimo record (a pari data, lo stesso per tutti). */
 export function latest(recs) {
   const by = new Map();
   for (const r of recs) {
     const k = `${r.pk}|${r.type}|${r.id}`;
     const old = by.get(k);
-    if (!old || (r.at ?? 0) > (old.at ?? 0)) by.set(k, r);
+    const newer = !old || (+r.at || 0) - (+old.at || 0) || (r.created ?? 0) - (old.created ?? 0) || text(old.eid, r.eid);
+    if (newer === true || newer > 0) by.set(k, r);
   }
   return [...by.values()];
 }
@@ -112,13 +120,31 @@ const selfKey = () => {
   return nip44.v2.utils.getConversationKey(fromHex(sk), pk);
 };
 
-/** Salva il run (senza i record del torneo, che stanno già sui relay) nel backup privato. */
+const BACKUP_MAX = 44_000; // byte prima della cifratura: oltre molti relay rifiutano l'evento (vedi custom-cards-sync.js)
+
+/**
+ * Salva il run (senza i record del torneo, che stanno già sui relay) nel backup privato. Se è grande si comprime
+ * (gzip, come in profile-sync.js; le versioni di Helios precedenti non leggono quelli compressi) e, se non basta, si
+ * salva senza i replay. Restituisce { ok, full }: ok se almeno un relay l'ha accettato, full se c'è tutto.
+ */
 export async function backupRun(run) {
   const { sk } = identity();
   const { tourRecords, botMatches, ...rest } = run;
-  const content = nip44.v2.encrypt(JSON.stringify({ v: 1, run: rest, at: Date.now() }), selfKey());
-  const ev = finalizeEvent({ kind: KIND, created_at: now(), tags: [["d", `${BACKUP_TAG}:${run.id}`], ["t", BACKUP_TAG]], content }, fromHex(sk));
-  await Promise.allSettled(pool().publish(eloRelays(), ev));
+  const bytes = (text) => new TextEncoder().encode(text).length;
+  const at = Date.now();
+  let full = true;
+  let text = JSON.stringify({ v: 1, run: rest, at });
+  if (bytes(text) > BACKUP_MAX) {
+    const { pack } = await import("./profile-sync.js");
+    text = await pack({ v: 1, run: rest, at });
+    if (bytes(text) > BACKUP_MAX) {
+      full = false;
+      text = await pack({ v: 1, run: { ...rest, results: (rest.results ?? []).map((r) => ({ ...r, replay: null })) }, at });
+    }
+  }
+  const ev = finalizeEvent({ kind: KIND, created_at: now(), tags: [["d", `${BACKUP_TAG}:${run.id}`], ["t", BACKUP_TAG]], content: nip44.v2.encrypt(text, selfKey()) }, fromHex(sk));
+  const res = await Promise.allSettled(pool().publish(eloRelays(), ev));
+  return { ok: res.some((r) => r.status === "fulfilled"), full };
 }
 
 /** I run salvati nel backup privato di questa identità (l'ultimo di ogni draft). */
@@ -129,7 +155,8 @@ export async function fetchBackups() {
   for (const ev of evs) {
     if (!verifyEvent(ev)) continue;
     try {
-      const data = JSON.parse(nip44.v2.decrypt(ev.content, selfKey()));
+      let data = JSON.parse(nip44.v2.decrypt(ev.content, selfKey()));
+      if (typeof data?.z === "string") data = await (await import("./profile-sync.js")).unpack(JSON.stringify(data));
       // Backup cancellato: vale come ultimo, il draft non si ripristina più.
       if (data?.deleted) {
         if (!by.has(data.deleted) || by.get(data.deleted).at < data.at) by.set(data.deleted, { run: null, at: data.at ?? 0 });

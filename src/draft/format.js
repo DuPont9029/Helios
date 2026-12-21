@@ -14,7 +14,7 @@
 // Negli oggetti scelti "round" dice il tipo dell'oggetto (1 = bundle, 2 = carta singola), non il round del draft: le
 // modalità nuove hanno solo carte singole (round 2) e le loro regole dei pacchetti sono quelle del round 2.
 import { getCard, isExtraDeckCard } from "../data/db.js";
-import { mergeForSave, forgetItems } from "../data/sync-store.js";
+import { mergeForSave, forgetItems, storeFailed } from "../data/sync-store.js";
 
 const KEY = "ygoweb.drafts";
 export const FORMAT_VERSION = 1;
@@ -116,9 +116,18 @@ const storedFormats = () => {
   }
 };
 
-/** Salva i cube; quelli già salvati che mancano restano (si cancella con deleteFormat). */
-export function saveFormats(list) {
-  writeFormatsRaw(mergeForSave("cube", storedFormats(), list));
+/**
+ * Salva i cube; quelli già salvati che mancano restano (si cancella con deleteFormat). Se non riesce il giocatore è
+ * avvisato e l'errore passa a chi chiama, che così non dice "salvato".
+ */
+export const saveFormats = (list) => orWarn(() => mergeForSave("cube", storedFormats(), list, writeFormatsRaw));
+function orWarn(fn) {
+  try {
+    fn();
+  } catch (e) {
+    storeFailed("draft format", e);
+    throw e;
+  }
 }
 
 /** Scrive i cube così come sono (ripristino dal backup del profilo). */
@@ -138,13 +147,14 @@ export function storeFormat(f) {
 }
 
 export function deleteFormat(id) {
+  orWarn(() => writeFormatsRaw(storedFormats().filter((f) => f.id !== id)));
   forgetItems("cube", [id]);
-  saveFormats(loadFormats().filter((f) => f.id !== id));
 }
 
 // ---------------------------------------------------------------- import / export
 
 const FILE_TYPE = "helios-draft";
+const IMPORT_MAX = 20_000_000; // caratteri: molto oltre lo spazio del browser (~5 MB)
 
 export function exportFormat(f) {
   return JSON.stringify({ type: FILE_TYPE, version: FORMAT_VERSION, format: f }, null, 1);
@@ -160,26 +170,30 @@ export function importFormat(text) {
   }
   if (data?.type !== FILE_TYPE || !data.format) throw new Error("not a Helios draft file");
   if (data.version > FORMAT_VERSION) throw new Error("made with a newer version of Helios");
+  if (text.length > IMPORT_MAX) throw new Error("the file is too large");
   const f = cleanFormat(data.format);
   if (!f) throw new Error("the draft file is damaged");
+  if (f.bundles.length + f.singles.length > 50_000) throw new Error("too many cards or bundles");
   return { ...f, id: newId() };
 }
 
 // Normalizza un formato letto da fuori (file, localStorage, rete): solo i campi noti, con i tipi giusti.
 const str = (v, max = 80) => (typeof v === "string" ? v.slice(0, max) : "");
-const codes = (v) => (Array.isArray(v) ? v.filter((c) => Number.isInteger(c) && c > 0).slice(0, 200) : []);
-const tags = (v) => (Array.isArray(v) ? [...new Set(v.map((t) => str(t, 30).trim()).filter(Boolean))].slice(0, 20) : []);
+// Le quantità non si tagliano mai: i cube del giocatore passano di qui a ogni lettura e perderebbero carte in silenzio.
+// I file importati troppo grandi si rifiutano (importFormat).
+const codes = (v) => (Array.isArray(v) ? v.filter((c) => Number.isInteger(c) && c > 0) : []);
+const TAG_MAX = 200;
+const tags = (v) => (Array.isArray(v) ? [...new Set(v.map((t) => str(t, TAG_MAX).trim()).filter(Boolean))] : []);
 const colorOk = (c) => (/^#[0-9a-f]{6}$/i.test(c) ? c : "#9aa3b2");
 
 export function cleanFormat(f) {
   if (!f || typeof f !== "object") return null;
   const rarities = (Array.isArray(f.rarities) ? f.rarities : [])
     .filter((r) => r && typeof r.id === "string")
-    .slice(0, 30)
     .map((r) => ({ id: str(r.id, 20), name: str(r.name, 40) || "Rarity", color: colorOk(r.color) }));
   const known = new Set(rarities.map((r) => r.id));
   const rarity = (v) => (known.has(v) ? v : null);
-  const bundles = (Array.isArray(f.bundles) ? f.bundles : []).slice(0, 2000).map((b) => ({
+  const bundles = (Array.isArray(f.bundles) ? f.bundles : []).map((b) => ({
     id: str(b?.id, 20) || newId(),
     name: str(b?.name, 60) || "Bundle",
     rarity: rarity(b?.rarity),
@@ -190,14 +204,13 @@ export function cleanFormat(f) {
     cover: Number.isInteger(b?.cover) && [...codes(b?.main), ...codes(b?.extra)].includes(b.cover) ? b.cover : null,
   }));
   const singles = (Array.isArray(f.singles) ? f.singles : [])
-    .slice(0, 5000)
     .filter((s) => Number.isInteger(s?.code) && s.code > 0)
     .map((s) => ({ id: str(s.id, 20) || newId(), code: s.code, rarity: rarity(s.rarity), tags: tags(s.tags) }));
-  const rules = (Array.isArray(f.rules) ? f.rules : []).slice(0, 100).flatMap((r) => {
+  const rules = (Array.isArray(f.rules) ? f.rules : []).flatMap((r) => {
     if (!r || !RULE_KINDS[r.kind]) return [];
     const base = { id: str(r.id, 20) || newId(), round: r.round === 2 ? 2 : 1, kind: r.kind };
     if (r.kind === "apart") return [{ ...base, a: str(r.a, 20), b: str(r.b, 20) }];
-    return [{ ...base, tag: str(r.tag, 30).trim(), n: Math.max(0, Math.min(30, Math.round(+r.n) || 0)) }];
+    return [{ ...base, tag: str(r.tag, TAG_MAX).trim(), n: Math.max(0, Math.min(30, Math.round(+r.n) || 0)) }];
   });
   const mode = DRAFT_MODES.some((m) => m.id === f.mode) ? f.mode : "bundle";
   const settings = cleanSettings(mode, f.settings);

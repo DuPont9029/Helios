@@ -121,6 +121,41 @@ export class DuelClock {
   }
 }
 
+// Tempo in più ammesso per turno e per risposta: animazioni e rete dell'avversario, che qui risultano come attesa.
+const SLACK_MS = 30000;
+const SLACK_STEP_MS = 5000;
+const MAX_HELD_STEPS = 60;
+
+/**
+ * Controllo del tempo comunicato dall'avversario. Il suo orologio lo misura lui: qui si sa solo quanto lo si è aspettato
+ * nel turno e quante scelte ha fatto. Il tempo che dichiara si accetta finché è possibile secondo le regole
+ * (base + incrementi - attesa, con un margine): un client modificato non può darsi tempo all'infinito.
+ */
+export class RemoteBudget {
+  constructor(clock) {
+    this.clock = clock;
+    this.newTurn();
+  }
+
+  newTurn() {
+    this.waited = 0;
+    this.steps = 0; // risposte ricevute
+    this.held = 0; // scelte dentro un'azione ancora annullabile (la risposta arriva dopo)
+  }
+
+  /** Tempo dichiarato ({ left, bonus }) dopo altri `ms` di attesa, ridotto a quello possibile. */
+  accept({ left, bonus }, ms, held = false) {
+    this.waited += Math.max(0, ms);
+    if (held) this.held++;
+    else this.steps++;
+    const { base, inc, maxBonus } = this.clock;
+    const maxB = Math.min(maxBonus, inc * (this.steps + this.held));
+    const b = Math.min(Math.max(0, bonus ?? maxB), maxB);
+    const slack = SLACK_MS + SLACK_STEP_MS * (this.steps + Math.min(this.held, MAX_HELD_STEPS));
+    return { left: Math.max(0, Math.min(left, base + b, base + b + slack - this.waited)), bonus: b };
+  }
+}
+
 export function formatClock(ms) {
   const s = Math.ceil(ms / 1000);
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;

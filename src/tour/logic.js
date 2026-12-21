@@ -74,9 +74,10 @@ export function winnerOf(m, res) {
 /**
  * Classifica dopo le partite svizzere date: [{ pk, points, wins, losses, draws, played, mwp, omw, gwp, oomw }] dal
  * primo all'ultimo. players: [pk]; matches: partite svizzere; results: Map id → risultato; tie: ordine a caso per i
- * pari merito (seme del torneo).
+ * pari merito (seme del torneo). rules: 1 = tornei partiti con le versioni vecchie (spareggi confrontati con gli
+ * arrotondamenti): restano come sono, così tutti continuano a vedere gli stessi abbinamenti.
  */
-export function standings(players, matches, results, tie = []) {
+export function standings(players, matches, results, tie = [], rules = 2) {
   const rows = new Map(players.map((pk) => [pk, { pk, points: 0, wins: 0, losses: 0, draws: 0, played: 0, games: [0, 0], opps: [] }]));
   for (const m of matches) {
     const res = results.get(m.id);
@@ -107,7 +108,28 @@ export function standings(players, matches, results, tie = []) {
   for (const r of rows.values()) r.omw = r.opps.length ? r.opps.reduce((s, o) => s + (rows.get(o)?.mwp ?? FLOOR), 0) / r.opps.length : 0;
   for (const r of rows.values()) r.oomw = r.opps.length ? r.opps.reduce((s, o) => s + (rows.get(o)?.omw ?? 0), 0) / r.opps.length : 0;
   const order = new Map(tie.map((pk, i) => [pk, i]));
-  return [...rows.values()].sort((x, y) => y.points - x.points || y.omw - x.omw || y.oomw - x.oomw || (order.get(x.pk) ?? 0) - (order.get(y.pk) ?? 0));
+  const exact = rules >= 2 ? exactTiebreaks(rows) : null;
+  const omw = (x, y) => (exact ? cmpBig(exact.get(y.pk).omw, exact.get(x.pk).omw) : y.omw - x.omw);
+  const oomw = (x, y) => (exact ? cmpBig(exact.get(y.pk).oomw, exact.get(x.pk).oomw) : y.oomw - x.oomw);
+  return [...rows.values()].sort((x, y) => y.points - x.points || omw(x, y) || oomw(x, y) || (order.get(x.pk) ?? 0) - (order.get(y.pk) ?? 0));
+}
+
+const cmpBig = (a, b) => (a > b ? 1 : a < b ? -1 : 0);
+// Multiplo di tutti i numeri fino a 15 (il massimo dei turni): le medie degli spareggi diventano interi esatti.
+const LCM = 360360n;
+
+/** Spareggi esatti (interi, senza virgola mobile): due percentuali uguali restano uguali. Map pk → { omw, oomw }. */
+function exactTiebreaks(rows) {
+  const unit = BigInt(WIN) * LCM; // 100% di vittorie
+  const third = unit / 3n;
+  const mean = (list) => (list.length ? (list.reduce((s, v) => s + v, 0n) * LCM) / BigInt(list.length) : 0n);
+  const mwp = new Map();
+  for (const r of rows.values()) {
+    const v = r.played ? (BigInt(r.points) * LCM) / BigInt(r.played) : 0n;
+    mwp.set(r.pk, v > third ? v : third);
+  }
+  const omw = new Map([...rows.values()].map((r) => [r.pk, mean(r.opps.map((o) => mwp.get(o) ?? third))]));
+  return new Map([...rows.values()].map((r) => [r.pk, { omw: omw.get(r.pk), oomw: mean(r.opps.map((o) => omw.get(o) ?? 0n)) }]));
 }
 
 // ---------------------------------------------------------------- abbinamenti svizzeri
@@ -115,9 +137,10 @@ export function standings(players, matches, results, tie = []) {
 /**
  * Abbinamenti del turno `round` (da 1): i giocatori ancora in gioco ordinati per punti, abbinati dall'alto evitando
  * le rivincite (con ritorno indietro se serve); se sono dispari il bye va al più basso in classifica che non l'ha
- * ancora avuto. Il primo turno è a caso.
+ * ancora avuto. Il primo turno è a caso. Negli spareggi contano anche gli avversari ritirati (rules 1: no, vedi
+ * standings).
  */
-export function swissPairings(active, previous, results, round, seed) {
+export function swissPairings(active, previous, results, round, seed, rules = 2) {
   const rnd = seededRandom(hashSeed(`${seed}|swiss|${round}`));
   const met = new Set();
   const hadBye = new Set();
@@ -126,7 +149,9 @@ export function swissPairings(active, previous, results, round, seed) {
     else hadBye.add(m.a ?? m.b);
   }
   const tie = shuffled(active, rnd);
-  const order = round === 1 ? tie : standings(active, previous, results, tie).map((r) => r.pk);
+  const playing = new Set(active);
+  const everyone = rules >= 2 ? [...new Set([...active, ...previous.flatMap((m) => [m.a, m.b]).filter(Boolean)])] : active;
+  const order = round === 1 ? tie : standings(everyone, previous, results, tie, rules).map((r) => r.pk).filter((p) => playing.has(p));
   let pool = [...order];
   let bye = null;
   if (pool.length % 2) {
@@ -286,7 +311,8 @@ function settle(m, results, dropped) {
 
 /**
  * Stato completo del torneo: { phase, round, matches, current, standings, bracket, done, winner }.
- * t: { structure, rounds, topCut, players: [pk], seed }; results: Map id → risultato; drops: Map pk → round del ritiro.
+ * t: { structure, rounds, topCut, players: [pk], seed, rules? }; results: Map id → risultato; drops: Map pk → turno
+ * del ritiro (rounds + 1 = dopo l'inizio del tabellone finale: il giocatore ci resta e perde le partite da giocare).
  */
 export function tournamentState(t, results, drops = new Map()) {
   const players = t.players;
@@ -305,15 +331,16 @@ export function tournamentState(t, results, drops = new Map()) {
     if (prev.some((m) => !isDone(m, results))) break;
     const active = players.filter((p) => !drops.has(p) || drops.get(p) >= r);
     if (active.length < 2) break;
-    swiss.push(...swissPairings(active, prev, results, r, t.seed));
+    swiss.push(...swissPairings(active, prev, results, r, t.seed, t.rules));
     round = r;
   }
-  const table = standings(players, swiss, results, tie);
+  const table = standings(players, swiss, results, tie, t.rules);
   const swissDone = round === total && swiss.every((m) => isDone(m, results));
   const base = { phase: "swiss", round, rounds: total, matches: swiss, current: swiss.filter((m) => m.round === round), standings: table, done: false };
   if (!swissDone || !t.topCut) return swissDone ? { ...base, done: true, winner: table[0]?.pk ?? null } : base;
-  // Tabellone finale: i primi della classifica (senza i ritirati).
-  const seeds = table.map((r) => r.pk).filter((p) => !drops.has(p)).slice(0, t.topCut);
+  // Tabellone finale: i primi della classifica, senza chi si è ritirato prima che cominciasse. Chi si ritira dopo
+  // tiene la sua testa di serie (il tabellone non si rifà).
+  const seeds = table.map((r) => r.pk).filter((p) => !drops.has(p) || drops.get(p) > total).slice(0, t.topCut);
   const bracket = buildBracket(seeds, "single", "t");
   const ms = resolveBracket(bracket, seeds, results, new Set(drops.keys()));
   return bracketState(ms, bracket, { ...base, phase: "topcut", seeds, swissMatches: swiss });

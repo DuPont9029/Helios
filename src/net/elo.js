@@ -10,11 +10,14 @@
 //  - chi esce (Leave, Surrender, chiusura della scheda) perde: la sua firma della sconfitta è pronta da inizio
 //    partita e parte subito, l'avversario la controfirma e il risultato si pubblica come gli altri;
 //  - se uno sparisce senza firmare, una "abandon" pubblicata dall'altro con lo start firmato da entrambi:
-//    vale come vittoria per chi resta; se entrambi dichiarano l'abbandono dell'altro, perdono tutti e due.
-// Regole del rating: tutti partono da 1500, K = 32; contano al massimo 5 partite al giorno contro lo stesso
-// avversario (contro le partite "pilotate" tra due account propri).
+//    chi è sparito perde, ma chi lo dichiara non guadagna punti (la firma è solo la sua: chi stacca la rete prima di
+//    perdere potrebbe dichiararlo lui). Se entrambi dichiarano l'abbandono dell'altro, perdono tutti e due.
+// Regole del rating: tutti partono da 1500, K = 32. Contro lo stesso avversario le prime 5 partite valgono piene, poi
+// ognuna la metà di quella prima (contro le partite "pilotate" tra due account propri): conta quante ce ne sono tra le
+// ultime 20 di ognuno dei due, quindi il valore risale giocando con altri. La data non c'entra: la scrive chi pubblica.
 import { schnorr } from "@noble/secp256k1";
 import { settings } from "../data/settings.js";
+import { readPages } from "./relay-read.js";
 import { identity, canonical, sha256Hex, signHash, verifyHash, fromHex, toHex } from "./identity.js";
 
 export const APP = "helios-elo";
@@ -23,7 +26,9 @@ const TAG = "helios-elo-v1";
 const KIND = 30078; // NIP-78: dati di un'applicazione (non compaiono nei feed social)
 export const START_RATING = 1500;
 const K = 32;
-const PER_PAIR_PER_DAY = 5;
+const FULL_PER_PAIR = 5; // partite a valore pieno contro lo stesso avversario
+const PAIR_WINDOW = 20; // tra le ultime partite di ogni giocatore
+const SINCE = Date.UTC(2026, 9, 21) / 1000; // le classificate non esistevano prima: le date più vecchie valgono come questa
 // Amici, inviti, matchmaking e classifica passano da qui: più relay sani = meno messaggi persi. offchain.pub non
 // risponde più (ottobre 2026); damus e nos.lol a volte cadono o limitano, restano per i client delle versioni prima.
 const DEFAULT_RELAYS = ["wss://relay.damus.io", "wss://nos.lol", "wss://relay.primal.net", "wss://relay.snort.social", "wss://nostr.mom", "wss://nostr.oxtr.dev"];
@@ -59,9 +64,9 @@ function validStart(s) {
 
 // ---------------------------------------------------------------- eventi Nostr (NIP-01)
 
-async function signEvent(content, tags) {
+async function signEvent(content, tags, after = 0) {
   const { pk, sk } = identity();
-  const ev = { pubkey: pk, created_at: Math.floor(Date.now() / 1000), kind: KIND, tags, content };
+  const ev = { pubkey: pk, created_at: Math.max(Math.floor(Date.now() / 1000), after), kind: KIND, tags, content };
   const id = await sha256Hex(JSON.stringify([0, ev.pubkey, ev.created_at, ev.kind, ev.tags, ev.content]));
   return { ...ev, id, sig: toHex(await schnorr.signAsync(fromHex(id), fromHex(sk))) };
 }
@@ -98,33 +103,76 @@ function publishEvent(ev, relays = eloRelays()) {
   }))).then((r) => r.filter(Boolean).length);
 }
 
-/** Tutti gli eventi della classifica dai relay (al massimo `ms` di attesa per relay). */
-function fetchEvents(relays = eloRelays(), ms = 7000) {
+/**
+ * Tutti gli eventi della classifica dai relay, a pagine (ogni relay ne manda solo un certo numero per volta): al massimo
+ * `ms` di attesa per pagina e `total` per relay. Le copie diverse con lo stesso id restano tutte: una può essere
+ * danneggiata, e quale sia quella buona si sa solo controllando la firma.
+ */
+function fetchEvents(relays = eloRelays(), ms = 7000, total = 30000) {
   const byId = new Map();
+  const keep = (evs) => {
+    for (const ev of evs) {
+      const copies = byId.get(ev.id) ?? [];
+      if (!copies.length) byId.set(ev.id, copies);
+      const same = (x) => x.sig === ev.sig && x.pubkey === ev.pubkey && x.created_at === ev.created_at && x.kind === ev.kind && x.content === ev.content && JSON.stringify(x.tags) === JSON.stringify(ev.tags);
+      if (!copies.some(same)) copies.push(ev);
+    }
+  };
   return Promise.all(relays.map((url) => new Promise((resolve) => {
     let ws;
-    const sub = `elo-${Math.random().toString(36).slice(2, 8)}`;
-    const done = () => {
+    let answer = null; // chi aspetta la pagina in corso: { sub, events, done }
+    const close = () => {
       clearTimeout(timer);
+      answer?.done(null);
       try { ws?.close(); } catch { /* già chiuso */ }
       resolve();
     };
-    const timer = setTimeout(done, ms);
+    const timer = setTimeout(close, total);
     try {
       ws = new WebSocket(url);
     } catch {
-      return done();
+      return close();
     }
-    ws.onopen = () => ws.send(JSON.stringify(["REQ", sub, { kinds: [KIND], "#t": [TAG], limit: 5000 }]));
+    const connecting = setTimeout(close, ms);
+    const page = (until) => new Promise((ok) => {
+      const sub = `elo-${Math.random().toString(36).slice(2, 8)}`;
+      const wait = setTimeout(() => answer?.done(null), ms);
+      answer = {
+        sub,
+        events: [],
+        done(v) {
+          clearTimeout(wait);
+          if (!v) keep(this.events); // pagina interrotta: quelli arrivati valgono lo stesso
+          answer = null;
+          ok(v);
+        },
+      };
+      try {
+        ws.send(JSON.stringify(["REQ", sub, { kinds: [KIND], "#t": [TAG], limit: 5000, ...(until === undefined ? {} : { until }) }]));
+      } catch {
+        answer.done(null);
+      }
+    });
+    ws.onopen = () => {
+      clearTimeout(connecting);
+      readPages(page, keep).then(close, close);
+    };
     ws.onmessage = (m) => {
       try {
         const msg = JSON.parse(m.data);
-        if (msg[0] === "EVENT" && msg[1] === sub && msg[2]?.id) byId.set(msg[2].id, msg[2]);
-        if (msg[0] === "EOSE" && msg[1] === sub) done();
+        if (!answer || msg[1] !== answer.sub) return;
+        if (msg[0] === "EVENT" && typeof msg[2]?.id === "string") answer.events.push(msg[2]);
+        else if (msg[0] === "EOSE") {
+          ws.send(JSON.stringify(["CLOSE", answer.sub]));
+          answer.done(answer.events);
+        } else if (msg[0] === "CLOSED") answer.done(null);
       } catch { /* messaggio non valido */ }
     };
-    ws.onerror = done;
-  }))).then(() => [...byId.values()]);
+    ws.onerror = ws.onclose = () => {
+      clearTimeout(connecting);
+      close();
+    };
+  }))).then(() => [...byId.values()].flat());
 }
 
 // ---------------------------------------------------------------- pubblicazione
@@ -143,13 +191,19 @@ const saveOutbox = (list) => {
   } catch { /* storage pieno */ }
 };
 
-/** Pubblica un record (risultato o abbandono); resta anche nel browser per ripubblicarlo se i relay non rispondono. */
-async function publishRecord(record) {
+/**
+ * Pubblica un record (risultato o abbandono); resta anche nel browser per ripubblicarlo se i relay non rispondono. Un
+ * abbandono no: chi non raggiunge i relay è probabilmente quello che ha perso la connessione, non l'avversario.
+ * after: data minima dell'evento (per sostituire quello di prima della stessa partita).
+ */
+async function publishRecord(record, after = 0) {
   const other = record.start.players.map((p) => p.pk).find((pk) => pk !== identity().pk);
-  const ev = await signEvent(JSON.stringify(record), [["d", `${APP}:${record.start.match}`], ["t", TAG], ["p", other]]);
+  const ev = await signEvent(JSON.stringify(record), [["d", `${APP}:${record.start.match}`], ["t", TAG], ["p", other]], after);
+  let sent = null;
+  if (record.kind === "abandon" && !(sent = await publishEvent(ev))) return 0;
   const list = outbox().filter((e) => !(e.pubkey === ev.pubkey && e.tags.some((t) => t[0] === "d" && t[1] === `${APP}:${record.start.match}`)));
   saveOutbox([...list, ev]);
-  return publishEvent(ev);
+  return sent ?? publishEvent(ev);
 }
 
 /** Ripubblica gli eventi rimasti nel browser (es. i relay erano irraggiungibili quando si è giocato). */
@@ -172,6 +226,13 @@ export class RankedGame {
     this.startSigs = {};
     this.resultSigs = {};
     this.done = false;
+    this.claimed = false; // pubblicato un abbandono: una firma dell'avversario in ritardo lo sostituisce
+    this.finishing = false;
+  }
+
+  /** L'hash è di un risultato di questa partita (in una serie le firme arrivano quando è già cominciata la prossima). */
+  owns(hash) {
+    return hash === this.winHash || hash === this.lossHash || hash === this.drawHash;
   }
 
   /** Firma lo start e lo manda; resolve quando ha anche quello (valido) dell'avversario. */
@@ -188,11 +249,12 @@ export class RankedGame {
     this.lossSig = await signHash(this.lossHash);
     // Hash della sconfitta dell'avversario: se arriva la sua firma, si è arreso o è uscito.
     this.winHash = await hashOf(resultContent(this.start, this.startHash, this.me));
+    this.drawHash = await hashOf(resultContent(this.start, this.startHash, null));
   }
 
   /** Si esce dal duello: si manda la firma della propria sconfitta (sincrono, va bene anche alla chiusura). */
   resign() {
-    if (this.done || this.resultHash || !this.lossSig) return;
+    if (this.done || this.resultHash || this.finishing || !this.lossSig) return;
     this.result = this.loss;
     this.resultHash = this.lossHash;
     this.resultSigs[this.me] = this.lossSig;
@@ -201,47 +263,67 @@ export class RankedGame {
 
   /** Fine del duello con un vincitore (o pareggio): si firma il risultato e lo si manda all'avversario. */
   async finished(winner) {
-    if (this.done || this.resultHash) return;
+    if (this.done || this.resultHash || this.finishing) return;
+    this.finishing = true;
     this.result = resultContent(this.start, this.startHash, winner);
     this.resultHash = await hashOf(this.result);
     this.resultSigs[this.me] = await signHash(this.resultHash);
     this.send({ t: "rank-result", hash: this.resultHash, sig: this.resultSigs[this.me] });
     this.onStatus("Ranked: waiting for your opponent's signature…");
     if (this.pendingOpp) await this.receiveResult(this.pendingOpp);
+    this.finishing = false;
   }
 
   /** Firma del risultato dall'avversario: se coincide con il nostro, si pubblica. */
   async receiveResult(m) {
-    if (this.done) return;
+    if (this.done && !this.claimed) return;
     // L'avversario firma la propria sconfitta prima che il duello finisca qui: è uscito, si vince.
-    if (!this.resultHash && m.hash === this.winHash) {
+    if (!this.resultHash && !this.finishing && m.hash === this.winHash) {
       this.pendingOpp = m;
       return this.finished(this.me);
     }
     if (!this.resultHash) return void (this.pendingOpp = m);
-    if (m.hash !== this.resultHash || !(await verifyHash(m.sig, this.resultHash, this.opp))) {
+    this.checking = true;
+    const good = m.hash === this.resultHash && (await verifyHash(m.sig, this.resultHash, this.opp));
+    this.checking = false;
+    if (!good) {
       this.onStatus("Ranked: your opponent's result differs from yours, the Duel does not count", "error");
       return;
     }
+    if (this.done && !this.claimed) return; // la stessa firma arrivata due volte
     this.resultSigs[this.opp] = m.sig;
     this.done = true;
-    const n = await publishRecord({ kind: "result", start: this.start, startSigs: this.startSigs, result: this.result, resultSigs: this.resultSigs });
+    this.claimed = false;
+    const n = await publishRecord({ kind: "result", start: this.start, startSigs: this.startSigs, result: this.result, resultSigs: this.resultSigs }, this.claimedAt ? this.claimedAt + 1 : 0);
     this.onStatus(n ? `Ranked result saved (${n} relays)` : "Ranked result signed: it will be published when the relays are reachable", n ? "ok" : "error");
   }
 
   /** L'avversario se n'è andato (o non firma): si pubblica la vittoria per abbandono. */
   async abandoned() {
     if (this.done || !this.startSigs[this.opp]) return;
+    if (this.finishing || this.checking) return void setTimeout(() => this.abandoned(), 500); // una firma è in arrivo
     // Dopo un duello perso (o pari) non si dichiara l'abbandono dell'avversario: conta solo per chi ha vinto
     // o per chi resta quando l'altro esce durante il duello.
     if (this.result && this.result.winner !== this.me) return;
-    this.done = true;
-    const n = await publishRecord({ kind: "abandon", start: this.start, startSigs: this.startSigs, winner: this.me });
-    this.onStatus(n ? "Ranked: your opponent left, the win is recorded" : "Ranked: win by abandonment saved, it will be published later", n ? "ok" : "error");
+    this.done = this.claimed = true;
+    this.claimedAt = Math.floor(Date.now() / 1000) + 1;
+    const n = await publishRecord({ kind: "abandon", start: this.start, startSigs: this.startSigs, winner: this.me }, this.claimedAt);
+    if (!this.claimed) return; // intanto è arrivata la firma dell'avversario
+    this.onStatus(n ? "Ranked: your opponent left without signing. It is recorded as their loss; you gain no rating points" : "Ranked: the relays are not reachable, so your opponent leaving is not recorded", n ? "ok" : "error");
   }
 }
 
 // ---------------------------------------------------------------- classifica
+
+// Firme già controllate: i due giocatori pubblicano la stessa partita, con le stesse quattro firme.
+const goodSigs = new Set();
+async function signedBy(sig, hash, pk) {
+  const k = `${sig}:${hash}:${pk}`;
+  if (goodSigs.has(k)) return true;
+  const ok = await verifyHash(sig, hash, pk);
+  if (ok) goodSigs.add(k);
+  return ok;
+}
 
 /** Record valido dall'evento (firme dell'evento, dello start e del risultato), o null. */
 async function recordOf(ev) {
@@ -256,49 +338,61 @@ async function recordOf(ev) {
   const pks = r.start.players.map((p) => p.pk);
   if (!pks.includes(ev.pubkey)) return null;
   const startHash = await hashOf(r.start);
-  for (const pk of pks) if (!(await verifyHash(r.startSigs[pk], startHash, pk))) return null;
+  for (const pk of pks) if (!(await signedBy(r.startSigs[pk], startHash, pk))) return null;
   if (r.kind === "result") {
     const want = resultContent(r.start, startHash, r.result?.winner ?? null);
     if (!(want.winner === null || pks.includes(want.winner)) || canonical(want) !== canonical(r.result)) return null;
     const h = await hashOf(want);
-    for (const pk of pks) if (!(await verifyHash(r.resultSigs?.[pk], h, pk))) return null;
-    return { match: r.start.match, start: r.start, kind: "result", winner: want.winner, at: ev.created_at };
+    for (const pk of pks) if (!(await signedBy(r.resultSigs?.[pk], h, pk))) return null;
+    return { id: ev.id, by: ev.pubkey, match: r.start.match, start: r.start, kind: "result", winner: want.winner, at: ev.created_at };
   }
-  if (r.kind === "abandon" && r.winner === ev.pubkey) return { match: r.start.match, start: r.start, kind: "abandon", winner: r.winner, at: ev.created_at };
+  if (r.kind === "abandon" && r.winner === ev.pubkey) return { id: ev.id, by: ev.pubkey, match: r.start.match, start: r.start, kind: "abandon", winner: r.winner, at: ev.created_at };
   return null;
 }
 
-/** Partite valide (una per id), in ordine di tempo, secondo le regole sopra. */
+/**
+ * Partite valide, in ordine di tempo, secondo le regole sopra. Una partita è il suo id più i due giocatori: un'altra
+ * coppia che riusa lo stesso id non tocca quella vera.
+ */
+const checked = new Map(); // id dell'evento → record: le firme si controllano una volta sola (sono la parte lenta)
 async function matches(events) {
   const byMatch = new Map();
+  const known = new Set(); // id degli eventi già accettati (la prima copia valida)
+  const limit = Math.floor(Date.now() / 1000) + 3600;
   for (const ev of events) {
-    const r = await recordOf(ev);
+    if (known.has(ev?.id)) continue;
+    const r = checked.get(ev?.id) ?? (await recordOf(ev));
     if (!r) continue;
-    if (!byMatch.has(r.match)) byMatch.set(r.match, []);
-    byMatch.get(r.match).push(r);
+    checked.set(ev.id, r);
+    known.add(ev.id);
+    if (r.at > limit) continue; // con una data futura non vale (ancora)
+    const key = [r.match, ...r.start.players.map((p) => p.pk)].join(":");
+    if (!byMatch.has(key)) byMatch.set(key, []);
+    byMatch.get(key).push(r);
   }
   const out = [];
   for (const rs of byMatch.values()) {
+    rs.sort((a, b) => a.at - b.at || a.id.localeCompare(b.id)); // stessa scelta per tutti, in qualunque ordine arrivino
     const results = rs.filter((r) => r.kind === "result");
-    const at = Math.min(...rs.map((r) => r.at));
-    if (results.length) out.push({ ...results[0], at });
-    else {
-      const winners = new Set(rs.map((r) => r.winner));
-      if (winners.size === 1) out.push({ ...rs[0], at }); // abbandono non contestato
-      else out.push({ ...rs[0], at, bothLose: true }); // entrambi dichiarano l'abbandono dell'altro: perdono tutti e due
-    }
+    const winners = new Set(rs.map((r) => r.winner));
+    const m = results[0] ?? rs[0];
+    // La data (serve solo per l'ordine) la scrive chi pubblica: conta quella di chi ha vinto, così chi perde non può
+    // spostare la sconfitta dove vale meno.
+    const at = Math.max(SINCE, (rs.find((r) => r.by === m.winner && r.kind === m.kind && r.winner === m.winner) ?? m).at);
+    // entrambi dichiarano l'abbandono dell'altro: perdono tutti e due
+    out.push({ ...m, at, ...(!results.length && winners.size > 1 ? { bothLose: true } : {}) });
   }
-  return out.sort((a, b) => a.at - b.at || a.match.localeCompare(b.match));
+  return out.sort((a, b) => a.at - b.at || a.match.localeCompare(b.match) || a.id.localeCompare(b.id));
 }
 
 /**
  * Classifica dai relay (più gli eventi propri non ancora pubblicati).
- * Restituisce { players: [{ pk, name, rating, games, wins, losses, draws, abandons }], games: [...] }.
+ * Restituisce { players: [{ pk, name, rating, games, wins, losses, draws, abandons }], games: [...] }; in ogni partita
+ * delta e deltaB sono i punti di a e di b.
  */
 export async function leaderboard() {
   const evs = await fetchEvents();
-  const seen = new Set(evs.map((e) => e.id));
-  for (const e of outbox()) if (!seen.has(e.id)) evs.push(e);
+  evs.push(...outbox()); // le copie uguali le toglie matches()
   const list = await matches(evs);
   const players = new Map();
   const player = (p) => {
@@ -307,19 +401,25 @@ export async function leaderboard() {
     x.name = p.name; // l'ultimo nome usato
     return x;
   };
-  const perPairDay = new Map();
+  const recent = new Map(); // giocatore → avversari delle ultime partite
+  /** Quanto vale la prossima partita tra i due (1 = piena); la segna tra le loro ultime. */
+  const pairWeight = (a, b) => {
+    const ra = recent.get(a) ?? [];
+    const rb = recent.get(b) ?? [];
+    const n = Math.max(ra.filter((x) => x === b).length, rb.filter((x) => x === a).length);
+    recent.set(a, [...ra, b].slice(-PAIR_WINDOW));
+    recent.set(b, [...rb, a].slice(-PAIR_WINDOW));
+    return n < FULL_PER_PAIR ? 1 : 0.5 ** (n - FULL_PER_PAIR + 1);
+  };
   const games = [];
   for (const m of list) {
     const [a, b] = m.start.players.map(player);
-    const key = `${a.pk}:${b.pk}:${Math.floor(m.at / 86400)}`;
-    const n = (perPairDay.get(key) ?? 0) + 1;
-    perPairDay.set(key, n);
-    if (n > PER_PAIR_PER_DAY) continue;
+    const k = K * pairWeight(a.pk, b.pk);
     if (m.bothLose) {
       // Abbandono contestato: per entrambi conta come una sconfitta contro l'altro.
       const ea = 1 / (1 + 10 ** ((b.rating - a.rating) / 400));
-      const da = -K * ea;
-      const db = -K * (1 - ea);
+      const da = -k * ea;
+      const db = -k * (1 - ea);
       a.rating += da;
       b.rating += db;
       // il rating più alto raggiunto (i titoli da Candidate Master in su restano: src/data/titles.js)
@@ -330,14 +430,18 @@ export async function leaderboard() {
         x.losses++;
         x.abandons++;
       }
-      games.push({ match: m.match, at: m.at, a: a.pk, b: b.pk, winner: null, kind: "abandon-both", delta: Math.round(da) });
+      games.push({ match: m.match, at: m.at, a: a.pk, b: b.pk, winner: null, kind: "abandon-both", delta: Math.round(da), deltaB: Math.round(db) });
       continue;
     }
     const sa = m.winner === null ? 0.5 : m.winner === a.pk ? 1 : 0;
     const ea = 1 / (1 + 10 ** ((b.rating - a.rating) / 400));
-    const delta = K * (sa - ea);
+    const points = k * (sa - ea);
+    // Abbandono dichiarato con una firma sola: toglie punti a chi è sparito, non ne dà a chi lo dichiara.
+    const alone = m.kind === "abandon";
+    const delta = alone && sa === 1 ? 0 : points;
+    const deltaB = alone && sa === 0 ? 0 : -points;
     a.rating += delta;
-    b.rating -= delta;
+    b.rating += deltaB;
     a.peak = Math.max(a.peak, a.rating);
     b.peak = Math.max(b.peak, b.rating);
     for (const [x, s] of [[a, sa], [b, 1 - sa]]) {
@@ -347,7 +451,7 @@ export async function leaderboard() {
       else x.draws++;
     }
     if (m.kind === "abandon") (m.winner === a.pk ? b : a).abandons++;
-    games.push({ match: m.match, at: m.at, a: a.pk, b: b.pk, winner: m.winner, kind: m.kind, delta: Math.round(delta) });
+    games.push({ match: m.match, at: m.at, a: a.pk, b: b.pk, winner: m.winner, kind: m.kind, delta: Math.round(delta), deltaB: Math.round(deltaB) });
   }
   const ranked = [...players.values()].filter((p) => p.games > 0).map((p) => ({ ...p, rating: Math.round(p.rating), peak: Math.round(p.peak) })).sort((x, y) => y.rating - x.rating || y.games - x.games);
   return { players: ranked, games: games.reverse() };

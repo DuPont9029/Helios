@@ -76,7 +76,7 @@ export function makePack(format, round, rnd = Math.random) {
   for (;;) {
     const items = tryRules(pool, active, rnd, 80);
     if (items) {
-      if (dropped.length) console.warn(`Draft: rules dropped for one pack of round ${round}:`, dropped.map(ruleText));
+      if (dropped.length) console.warn(`Draft: rules dropped for one pack of round ${round}:`, dropped.map((r) => ruleText(r)));
       return { items, dropped };
     }
     // Una regola alla volta, dalla più vincolante (i minimi) finché il pacchetto si fa.

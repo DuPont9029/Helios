@@ -6,6 +6,7 @@ import { cardName } from "../data/db.js";
 import { MSG, IDLE, BATTLE, PHASE } from "../core/constants.js";
 import { actionOf, stepText, detailOf, detailText, detailCodes } from "./trainer.js";
 import { onWatchMessage } from "../net/social.js";
+import { encode, decode } from "../net/peer.js";
 
 // ---------------------------------------------------------------- gravità
 
@@ -131,7 +132,7 @@ const DAY = 24 * 3600 * 1000;
 function load() {
   let v = null;
   try {
-    v = JSON.parse(localStorage.getItem(KEY) || "null");
+    v = decode(localStorage.getItem(KEY) || "null"); // le risposte dei duelli possono contenere BigInt
   } catch { /* storage non leggibile */ }
   return { reports: Array.isArray(v?.reports) ? v.reports : [], streams: v?.streams && typeof v.streams === "object" ? v.streams : {} };
 }
@@ -149,7 +150,7 @@ function save() {
   // Storage pieno: via i duelli da rigiocare, dal report più vecchio.
   for (let i = store.reports.length; i >= 0; i--) {
     try {
-      localStorage.setItem(KEY, JSON.stringify(store));
+      localStorage.setItem(KEY, encode(store));
       return;
     } catch {
       if (i > 0) dropReplays(store.reports[i - 1]);

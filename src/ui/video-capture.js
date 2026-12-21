@@ -40,6 +40,17 @@ export async function startVideo(el) {
     preferCurrentTab: true,
     selfBrowserSurface: "include",
   });
+  // Se la preparazione fallisce la cattura non deve restare accesa.
+  try {
+    return await recordStream(stream, el, dpr);
+  } catch (e) {
+    stream.getTracks().forEach((t) => t.stop());
+    throw e;
+  }
+}
+
+/** Registra lo stream della scheda, ritagliato su `el` dove si può (vedi startVideo). */
+async function recordStream(stream, el, dpr) {
   const [track] = stream.getVideoTracks();
   // Testi e carte nitidi: il codificatore non abbassa la risoluzione quando la scena si muove.
   if ("contentHint" in track) track.contentHint = "detail";

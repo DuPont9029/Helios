@@ -99,7 +99,7 @@ function describeParts(m, names, canSee, ctx) {
     case MSG.NEW_PHASE: return { cls: "phase", text: PHASE_NAMES[m.phase] ?? "Phase" };
     case MSG.DRAW: return { text: `${who(m.player)} draws ${m.drawn.length} card${m.drawn.length === 1 ? "" : "s"}` };
     case MSG.SUMMONING: return { text: t`${who(m.controller)} Normal Summons ${C(m.code)} to ${zone(m.location, m.sequence, m.controller)}` };
-    case MSG.SPSUMMONING: return { text: t`${who(m.controller)} ${ctx.pendulum ? "Pendulum Summons" : "Special Summons"} ${C(m.code)} to ${zone(m.location, m.sequence, m.controller)}` };
+    case MSG.SPSUMMONING: return { text: t`${who(m.controller)} ${ctx.pendulum ? "Pendulum Summons" : "Special Summons"} ${m.position & POS.FACEDOWN && !canSee(m.controller, m.location, m.position) ? "a face-down monster" : C(m.code)} to ${zone(m.location, m.sequence, m.controller)}` };
     case MSG.FLIPSUMMONING: return { text: t`${who(m.controller)} Flip Summons ${C(m.code)} in ${zone(m.location, m.sequence, m.controller)}` };
     case MSG.SET: return { text: `${who(m.controller)} Sets a card in ${zone(m.location, m.sequence, m.controller)}` };
     case MSG.CHAINING: return { cls: "chain", text: t`Chain ${m.chain_size}: ${who(m.controller)} activates ${C(m.code)}${whereActivated(m, ctx.me)}` };
@@ -142,6 +142,7 @@ function describeParts(m, names, canSee, ctx) {
     case MSG.SHUFFLE_DECK: return { cls: "dim", text: `${who(m.player)} shuffles the Deck` };
     case MSG.SHUFFLE_SET_CARD: return { text: `${who(m.cards[0]?.from.controller ?? 0)} shuffles ${m.cards.length} Set card${m.cards.length === 1 ? "" : "s"}` };
     case MSG.CONFIRM_CARDS: {
+      if (ctx.hiddenConfirm) return { text: `${who(m.player)} looks at ${m.cards.length} card${m.cards.length === 1 ? "" : "s"} in the Deck` };
       const shown = m.cards.flatMap((c, i) => (i ? [", ", C(c.code)] : [C(c.code)]));
       return { text: t`${who(m.cards[0]?.controller ?? m.player)} reveals: ${shown}` };
     }

@@ -429,11 +429,15 @@ export function openMatchScene({ name = "You", rules = "", onCancel }) {
       root.classList.add("closing");
       setTimeout(() => {
         root.remove();
-        renderer?.dispose();
-        scene.traverse((o) => {
+        scene?.traverse((o) => {
           o.geometry?.dispose();
           o.material?.dispose();
         });
+        // La texture del bagliore è condivisa: liberandola non tiene più in vita questo renderer (si ricarica da sé).
+        glowTex?.dispose();
+        renderer?.dispose();
+        // dispose() non chiude il contesto WebGL: il browser ne tiene aperti pochi e poi toglie quelli in uso.
+        renderer?.forceContextLoss();
       }, 250);
     },
   };

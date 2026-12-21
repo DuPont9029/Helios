@@ -14,36 +14,62 @@ const MAX_JSON = 2_000_000;
 const toJson = (v) => JSON.stringify(v, (k, x) => (typeof x === "bigint" ? { $big: x.toString() } : x));
 const fromJson = (text) => JSON.parse(text, (k, x) => (x && typeof x === "object" && typeof x.$big === "string" && Object.keys(x).length === 1 && /^-?\d{1,40}$/.test(x.$big) ? BigInt(x.$big) : x));
 
-function load() {
+function parse(text) {
   try {
-    const v = fromJson(localStorage.getItem(KEY) || "[]");
+    const v = fromJson(text);
     return Array.isArray(v) ? v.filter(valid) : [];
   } catch {
     return [];
   }
 }
 
-// Letti al primo uso: load() usa i controlli definiti più sotto.
+// La lista vera è quella nello storage: un'altra scheda può averla cambiata, quindi prima di ogni uso si controlla
+// se il testo salvato è ancora quello già letto (e chi salva parte sempre dalla lista aggiornata).
 let cache = null;
-const all = () => (cache ??= load());
+let cachedText = null;
+function all() {
+  let text;
+  try {
+    text = localStorage.getItem(KEY) || "[]";
+  } catch {
+    return (cache ??= []); // storage non disponibile: restano i replay di questa scheda
+  }
+  if (!cache || text !== cachedText) {
+    cache = parse(text);
+    cachedText = text;
+  }
+  return cache;
+}
 const listeners = new Set();
+const notify = () => {
+  const list = all();
+  for (const fn of listeners) fn(list);
+};
+// Replay salvati, rinominati o cancellati in un'altra scheda: la pagina Replays si aggiorna.
+if (typeof addEventListener === "function") addEventListener("storage", (e) => (e.key === KEY || e.key === null) && notify());
+
+const isFull = (e) => e?.name === "QuotaExceededError" || e?.name === "NS_ERROR_DOM_QUOTA_REACHED";
 
 function save(list) {
   // Storage pieno: si tolgono i replay più vecchi finché ci sta (solo per quello: un altro errore non toglie nulla).
   for (;;) {
     try {
       localStorage.setItem(KEY, toJson(list));
+      cache = null;
       break;
     } catch (e) {
-      if (e?.name !== "QuotaExceededError" || list.length <= 1) {
-        if (e?.name !== "QuotaExceededError") console.warn("replays not saved", e);
-        break;
+      if (isFull(e) && list.length > 1) {
+        list = list.slice(0, -1);
+        continue;
       }
-      list = list.slice(0, -1);
+      console.warn("replays not saved", e);
+      // Non ci sta nemmeno da solo: l'archivio salvato è ancora intero, e la lista torna quella (non quella ridotta,
+      // che il salvataggio successivo avrebbe scritto al suo posto).
+      cache = isFull(e) ? null : list;
+      break;
     }
   }
-  cache = list;
-  for (const fn of listeners) fn(list);
+  notify();
 }
 
 /** fn(list) a ogni cambio. Restituisce la funzione per smettere. */

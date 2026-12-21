@@ -19,6 +19,8 @@ export function tourState(run) {
   const recs = run.tourRecords ?? [];
   const n = run.seats.length;
   const okSeat = (i) => Number.isInteger(i) && i >= 0 && i < n;
+  // Vittorie possibili: quelle che servono nel best of del draft (che può essere lungo), mai meno di 9 (run vecchi).
+  const maxWins = Math.max(9, Math.floor((+run.bestOf || 0) / 2) + 1);
 
   // Bot tolti dall'host.
   const bots = new Set(recs.filter((r) => r.type === "rmbot" && r.pk === hostPk(run) && okSeat(r.seat) && run.seats[r.seat].bot).map((r) => r.seat));
@@ -27,7 +29,7 @@ export function tourState(run) {
   const results = new Map();
   for (const r of [...recs].filter((r) => r.type === "result").sort((x, y) => (x.at ?? 0) - (y.at ?? 0))) {
     if (!okSeat(r.a) || !okSeat(r.b) || r.a === r.b || seatOf(run, r.pk) !== r.a) continue;
-    if (!Array.isArray(r.wins) || r.wins.length !== 2 || !r.wins.every((w) => Number.isInteger(w) && w >= 0 && w < 10) || r.wins[0] === r.wins[1]) continue;
+    if (!Array.isArray(r.wins) || r.wins.length !== 2 || !r.wins.every((w) => Number.isInteger(w) && w >= 0 && w <= maxWins) || r.wins[0] === r.wins[1]) continue;
     const id = pairId(r.a, r.b);
     if (!results.has(id)) results.set(id, { id, a: r.a, b: r.b, wins: r.wins, coin: false, at: r.at ?? 0, replay: null, by: r.a });
   }

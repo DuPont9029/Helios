@@ -49,7 +49,7 @@ function draftSide(run, deck, game) {
     deck,
     lock: { main: run.deck.main.length, extra: run.deck.extra.length },
     game,
-    validate: (d) => sideErrors(d, run.deck),
+    validate: (d) => sideErrors({ ...d, side: [] }, run.deck, run.seats[run.me].binder),
     help: "Click a card of the deck to move it to your sideboard, click a card of your collection to put it in the deck. The Main and Extra Deck must end with the same number of cards. Ctrl+Z undo.",
   });
   const out = editor.then((v) => v ?? { ...deck });
@@ -366,7 +366,7 @@ export function showDraftDeck(app, runId) {
     const errs = draftDeckErrors(run.deck, binder, runDeckLimits(run));
     if (errs.length) return alertModal("Invalid deck", errs.join("\n"));
     const d = { ...emptyDeck(), name: `Limited · ${run.format.name}`, main: [...run.deck.main], extra: [...run.deck.extra], side: [...run.deck.side].slice(0, 15) };
-    saveDecks([...loadDecks(), d]);
+    if (!saveDecks([...loadDecks(), d])) return;
     toast(`Saved in your decks as "${d.name}" (outside the draft the usual deck rules apply)`);
   }
 

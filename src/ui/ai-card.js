@@ -11,6 +11,7 @@ import { settings } from "../data/settings.js";
 import { TYPE, ATTRIBUTES, RACES } from "../core/constants.js";
 import { aiJson, hasAiKey, AI_KEY_URL } from "../net/ai.js";
 import { autoScript, checkScript, cardScript, TEMPLATES } from "./script-editor.js";
+import { MAX_SCRIPT } from "../data/custom-cards.js";
 
 const FRAMES = { normal: TYPE.NORMAL, effect: TYPE.EFFECT, ritual: TYPE.RITUAL | TYPE.EFFECT, fusion: TYPE.FUSION | TYPE.EFFECT, synchro: TYPE.SYNCHRO | TYPE.EFFECT, xyz: TYPE.XYZ | TYPE.EFFECT, link: TYPE.LINK | TYPE.EFFECT };
 const FRAME_BITS = TYPE.NORMAL | TYPE.EFFECT | TYPE.RITUAL | TYPE.FUSION | TYPE.SYNCHRO | TYPE.XYZ | TYPE.LINK;
@@ -152,6 +153,13 @@ async function references(names) {
   return out;
 }
 
+/** Lo script dell'IA, intero: uno troppo lungo sarebbe tagliato a metà, quindi è un errore. */
+function fullScript(v) {
+  const s = String(v);
+  if (s.length > MAX_SCRIPT) throw new Error("The AI wrote a script that is too long: try again, or describe a simpler card.");
+  return s;
+}
+
 /**
  * Genera (o modifica) una carta. base: la carta di partenza (codice e artwork restano); edit: il modello parte dai
  * suoi dati; withScript: scrive anche lo script. progress(text): a che punto è. Restituisce la carta (non salvata).
@@ -164,6 +172,8 @@ export async function generateCard({ request, base, edit, withScript, progress, 
     : `Design this card: ${request}`;
   const f = await aiJson({ system: CARD_SYSTEM, prompt: cardPrompt, schema: CARD_SCHEMA, signal });
   const c = fromFriendly(f, base);
+  // Niente script chiesto e quello della carta è scritto a mano: resta com'è, con i suoi testi.
+  if (edit && !withScript && base.scriptAuto === false) return { ...c, script: base.script, strings: [...(base.strings ?? [])], scriptAuto: false, scriptKept: true };
   if (!withScript || (c.type & TYPE.NORMAL && !(c.type & TYPE.PENDULUM))) {
     // mostro Normale (o niente script): solo le procedure di evocazione
     return { ...c, script: autoScript(c), scriptAuto: true, strings: [] };
@@ -180,14 +190,14 @@ export async function generateCard({ request, base, edit, withScript, progress, 
   ].join("\n");
   say(refs.length ? `Writing the Lua script (references: ${refs.map((r) => r.name).join(", ")})…` : "Writing the Lua script…");
   let s = await aiJson({ system: scriptSystem(), prompt: scriptPrompt, schema: SCRIPT_SCHEMA, temperature: 0.3, signal });
-  let card = { ...c, script: String(s.script ?? "").slice(0, 32_000), strings: (s.strings ?? []).slice(0, 16).map((x) => String(x).slice(0, 200)), scriptAuto: false };
+  let card = { ...c, script: fullScript(s.script ?? ""), strings: (s.strings ?? []).slice(0, 16).map((x) => String(x).slice(0, 200)), scriptAuto: false };
 
   say("Checking the script in the Duel engine…");
   let res = await checkScript(card);
   if (!res.ok) {
     say("Fixing the errors found by the engine…");
     s = await aiJson({ system: scriptSystem(), prompt: `${scriptPrompt}\n\nYour script:\n${card.script}\n\nThe EDOPro engine reported these errors when loading it:\n${res.errors.join("\n")}\n\nReturn the corrected complete script.`, schema: SCRIPT_SCHEMA, temperature: 0.2, signal });
-    card = { ...card, script: String(s.script ?? card.script).slice(0, 32_000), strings: (s.strings ?? card.strings).slice(0, 16).map((x) => String(x).slice(0, 200)) };
+    card = { ...card, script: fullScript(s.script ?? card.script), strings: (s.strings ?? card.strings).slice(0, 16).map((x) => String(x).slice(0, 200)) };
     res = await checkScript(card);
   }
   return { ...card, scriptErrors: res.ok ? [] : res.errors };
@@ -259,5 +269,5 @@ export function openAiCardDialog(card, makeBase) {
 /** Dopo la generazione: avviso se lo script ha ancora errori. */
 export function reportAiResult(card) {
   if (card.scriptErrors?.length) toast(`Card generated, but the engine still reports script errors: open "Edit script" and use "Check script"`, { kind: "error", ms: 7000 });
-  else toast(`"${card.name}" generated${card.scriptAuto ? "" : ": script loaded by the engine without errors"}. Check that it plays as written!`, { kind: "ok", ms: 5000 });
+  else toast(`"${card.name}" generated${card.scriptAuto ? "" : card.scriptKept ? ": your script was not changed" : ": script loaded by the engine without errors"}. Check that it plays as written!`, { kind: "ok", ms: 5000 });
 }

@@ -11,9 +11,8 @@ import { settings, artUrl } from "../data/settings.js";
 import { BASE_READY, BASE_DECKS_READY, baseDecks, hideBaseDeck, restoreBaseDecks, hiddenBaseDecks } from "../data/base-content.js";
 import { ATTRIBUTES, RACES, TYPE } from "../core/constants.js";
 import {
-  loadDecks, saveDecks, emptyDeck, parseDeckText, toYdk, toYdke, toOmega, toRecipe, banlistByName, cardLimit, validateDeck, sortDeckPart, OT, cardPoints, deckPoints, bannedType, artBase, artVariants, deckCover,
+  loadDecks, saveDecks, storeDeck, removeDecks, storedDeck, emptyDeck, parseDeckText, toYdk, toYdke, toOmega, toRecipe, banlistByName, cardLimit, validateDeck, sortDeckPart, OT, cardPoints, deckPoints, bannedType, artBase, artVariants, deckCover,
 } from "../deck/deck.js";
-import { forgetItems } from "../data/sync-store.js";
 import { DEFAULT_DECKS } from "../data/default-decks.js";
 import { CARD_TOOLS } from "../data/features.js";
 
@@ -119,10 +118,17 @@ export async function customizeDeckBox(deck) {
   return ok ? { cover: draft.cover, boxColor: draft.boxColor } : null;
 }
 
+/** I mazzi del giocatore; la prima volta si salvano quelli di partenza (se no avrebbero un id nuovo a ogni lettura). */
+function ownDecks() {
+  const list = loadDecks();
+  if (list.length && !storedDeck(list[0].id)) saveDecks(list);
+  return list;
+}
+
 // ------------------------------------------------------------ elenco mazzi (schermata "DECK" di MDPro3)
 export function showDeckList(app) {
   const root = clear(app.root);
-  let decks = loadDecks();
+  let decks = ownDecks();
   let selecting = false;
   const chosen = new Set();
   const grid = h("div.decks-grid");
@@ -131,7 +137,6 @@ export function showDeckList(app) {
   const delSel = h("button.btn.danger", { hidden: true, onclick: () => remove([...chosen]) });
   const selBtn = h("button.btn", { title: "Select multiple decks to delete", onclick: () => { selecting = !selecting; chosen.clear(); render(); } });
 
-  const save = () => saveDecks(decks);
   const open = (d) => { settings.lastDeck = d.id; showEditor(app); };
 
   async function remove(ids) {
@@ -140,11 +145,9 @@ export function showDeckList(app) {
     const ok = ids.length === 1
       ? await confirmModal("Delete deck?", `"${names[0]}" will be permanently deleted.`, "Delete", "Cancel", { danger: true })
       : await confirmModal(`Delete ${ids.length} decks?`, names.map((n) => `• ${n}`).join("\n"), "Delete", "Cancel", { danger: true });
-    if (!ok) return;
-    forgetItems("deck", ids);
+    if (!ok || !removeDecks(ids)) return;
     decks = decks.filter((d) => !ids.includes(d.id));
     if (ids.includes(settings.lastDeck)) settings.lastDeck = decks[0]?.id ?? null;
-    save();
     selecting = false;
     chosen.clear();
     toast(ids.length === 1 ? "Deck deleted" : `${ids.length} decks deleted`);
@@ -152,16 +155,13 @@ export function showDeckList(app) {
   }
 
   const add = (d) => {
-    if (!d) return;
-    decks.push(d);
-    save();
-    open(d);
+    if (d && storeDeck(d)) open(d);
   };
 
-  // mazzi arrivati dal backup sul profilo mentre l'elenco è aperto
+  // mazzi arrivati dal backup sul profilo o cambiati in un'altra scheda mentre l'elenco è aperto
   const onSynced = () => {
     if (!grid.isConnected) return window.removeEventListener("helios-store-synced", onSynced);
-    decks = loadDecks();
+    decks = ownDecks();
     render();
   };
   window.addEventListener("helios-store-synced", onSynced);
@@ -195,9 +195,10 @@ export function showDeckList(app) {
                 e.stopPropagation();
                 const v = await customizeDeckBox(d);
                 if (!v) return;
-                Object.assign(d, v);
-                if (!d.boxColor) delete d.boxColor;
-                save();
+                const now = { ...(storedDeck(d.id) ?? d), ...v }; // le carte possono essere cambiate in un'altra scheda
+                if (!now.boxColor) delete now.boxColor;
+                if (!storeDeck(now)) return;
+                decks = ownDecks();
                 render();
               },
             }, icon("palette"))
@@ -299,7 +300,7 @@ const LONG_PRESS = 450;
  * { surrendered: true } se il giocatore abbandona la partita da qui.
  * La promessa ha .close(value): chiude la schermata dall'esterno (es. l'avversario si è arreso).
  */
-export function openSideEditor(deck, { banlist = null, allowUnofficial = false, pointCap, noLimits = false, game = 2, who = "", canSurrender = true } = {}) {
+export function openSideEditor(deck, { banlist = null, allowUnofficial = false, pointCap, noLimits = false, game = 2, who = "", canSurrender = true, check = null } = {}) {
   let finish;
   const promise = new Promise((resolve) => {
     const layer = h("div.side-editor-layer");
@@ -313,7 +314,7 @@ export function openSideEditor(deck, { banlist = null, allowUnofficial = false, 
       layer.remove();
       resolve(v);
     };
-    showEditor(host, { side: { deck, banlist, allowUnofficial, pointCap, noLimits, game, who, canSurrender, onDone: finish } });
+    showEditor(host, { side: { deck, banlist, allowUnofficial, pointCap, noLimits, game, who, canSurrender, check, onDone: finish } });
   });
   promise.close = (v) => finish?.(v);
   return promise;
@@ -575,11 +576,13 @@ export function showEditor(app, { side = null, embed = null } = {}) {
   let activePart = collect?.active ?? null;
   // Parti del mazzo (in ordine di visualizzazione).
   const PARTS = collect ? collect.parts.map((p) => p.key) : pick ? ["hand", "main", "extra", "side"] : pool ? ["main", "extra"] : ["main", "extra", "side"];
-  let decks = single ? [cloneDeck({ ...single.deck, side: single.deck.side ?? [] })] : loadDecks();
+  let decks = single ? [cloneDeck({ ...single.deck, side: single.deck.side ?? [] })] : ownDecks();
   if (!decks.length) decks = [emptyDeck()];
-  if (!single) saveDecks(decks); // salvataggio alla prima apertura (es. mazzi starter non ancora in memoria)
   let deck;
   let baseline = "";
+  // Il mazzo aperto com'era salvato quando è stato aperto: se poi è diverso, l'ha cambiato un'altra scheda del browser.
+  let opened = null;
+  const deckText = (d) => (d ? JSON.stringify([d.name, d.cover ?? null, d.boxColor ?? null, d.main, d.extra, d.side]) : null);
   let undoStack = [];
   let redoStack = [];
   let banlist = side ? banlistByName(side.banlist) : collect?.noBanlist || pool ? null : banlistByName(settings.lastBanlist ?? db.banlists[0]?.name);
@@ -629,6 +632,7 @@ export function showEditor(app, { side = null, embed = null } = {}) {
   function openDeck(d) {
     deck = cloneDeck(d);
     baseline = snap();
+    if (!single) opened = deckText(storedDeck(deck.id));
     undoStack = [];
     redoStack = [];
     if (!single) settings.lastDeck = deck.id;
@@ -636,7 +640,9 @@ export function showEditor(app, { side = null, embed = null } = {}) {
     // (non quella cambiata in un altro mazzo).
     let newList = false;
     if (!single && !side && !pool && !collect) {
-      const next = banlistByName(settings.deckBanlists?.[deck.id]) ?? banlistByName(db.banlists[0]?.name);
+      // ("" = "No banlist" scelto per questo mazzo: resta senza)
+      const chosen = settings.deckBanlists?.[deck.id];
+      const next = chosen === "" ? null : banlistByName(chosen) ?? banlistByName(db.banlists[0]?.name);
       newList = next !== banlist;
       banlist = next;
       banSel.value = banlist?.name ?? "";
@@ -675,17 +681,35 @@ export function showEditor(app, { side = null, embed = null } = {}) {
     restore(redoStack.pop());
   }
 
+  /** Salva la bozza. false se non si riesce (l'avviso è già sullo schermo): la bozza resta da salvare. */
   function save() {
-    const i = decks.findIndex((d) => d.id === deck.id);
-    if (i >= 0) decks[i] = cloneDeck(deck);
-    else decks.push(cloneDeck(deck));
-    saveDecks(decks);
+    // Cambiato intanto in un'altra scheda: si tiene anche quella versione, come mazzo a parte.
+    const other = storedDeck(deck.id);
+    const clash = !!other && opened != null && deckText(other) !== opened && deckText(other) !== deckText(deck);
+    if (clash && !storeDeck({ ...cloneDeck(other), id: crypto.randomUUID(), name: `${other.name} (other tab)` })) return false;
+    if (!storeDeck(cloneDeck(deck))) return false;
+    opened = deckText(deck);
+    decks = loadDecks();
     settings.lastDeck = deck.id;
     baseline = snap();
     refreshDeckSel();
     renderDeck();
-    toast("Deck saved");
+    if (clash) toast(`Deck saved. It was changed in another tab too: that version is kept as "${other.name} (other tab)"`, { ms: 7000 });
+    else toast("Deck saved");
+    return true;
   }
+
+  // Mazzi arrivati dal backup sul profilo o cambiati in un'altra scheda. Il mazzo aperto si aggiorna se non ha modifiche
+  // (se ne ha, ci pensa save); se è stato cancellato resta aperto, da salvare di nuovo se lo si vuole tenere.
+  const onSynced = () => {
+    if (!page.isConnected) return unmount();
+    const now = storedDeck(deck.id);
+    decks = ownDecks();
+    if (now && deckText(now) !== opened && !isDirty()) return openDeck(now);
+    if (!now && opened != null) baseline = "";
+    refreshDeckSel();
+    refreshState();
+  };
 
   // Prima di lasciare la bozza: Salva / Scarta / Annulla. true = si può procedere.
   async function confirmLeave() {
@@ -695,10 +719,12 @@ export function showEditor(app, { side = null, embed = null } = {}) {
       body: [h("p", `"${deck.name}" has unsaved changes.`)],
       actions: [{ label: "Cancel", value: null }, { label: "Discard", danger: true, value: "discard" }, { label: "Save", primary: true, value: "save" }],
     }).result;
-    if (v === "save") save();
-    else if (v === "discard") openDeck(decks.find((d) => d.id === deck.id) ?? deck);
-    return v === "save" || v === "discard";
+    if (v === "save") return save();
+    if (v === "discard") openDeck(decks.find((d) => d.id === deck.id) ?? deck);
+    return v === "discard";
   }
+  // Inviti e link aperti da fuori (main.js): prima di lasciare la pagina si chiede per la bozza.
+  const askLeave = () => !page.isConnected || confirmLeave();
 
   // Uscita dall'editor: chiede per le modifiche non salvate e stacca i listener globali.
   async function leave(go) {
@@ -712,12 +738,19 @@ export function showEditor(app, { side = null, embed = null } = {}) {
     e.preventDefault();
     e.returnValue = "";
   };
+  /** C'è una finestra o un'altra schermata del deck builder sopra questa? (quelle sotto non contano) */
+  const covered = () => {
+    const mine = page.closest(".side-editor-layer");
+    return [...document.querySelectorAll(".side-editor-layer, .modal-backdrop:not(.closing)")].some(
+      (el) => el !== mine && (!mine || mine.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING)
+    );
+  };
   const onKey = (e) => {
     if (!page.isConnected) return unmount();
     if (view) return;
     if (collect && !["z", "y"].includes(e.key.toLowerCase())) return;
     if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
-    if (document.querySelector(".modal-backdrop")) return; // c'è una finestra aperta
+    if (covered()) return;
     const k = e.key.toLowerCase();
     // Side Deck: solo annulla/ripeti.
     if ((side || pick) && !["z", "y"].includes(k)) return;
@@ -746,10 +779,16 @@ export function showEditor(app, { side = null, embed = null } = {}) {
   function unmount() {
     document.removeEventListener("keydown", onKey);
     window.removeEventListener("beforeunload", onBeforeUnload);
+    window.removeEventListener("helios-store-synced", onSynced);
     if (app.onLeave === unmount) app.onLeave = null;
+    if (app.confirmLeave === askLeave) app.confirmLeave = null;
   }
   document.addEventListener("keydown", onKey);
   window.addEventListener("beforeunload", onBeforeUnload);
+  if (!single) {
+    window.addEventListener("helios-store-synced", onSynced);
+    app.confirmLeave = askLeave;
+  }
   app.onLeave = unmount;
 
   // ------------------------------------------------------------ copia/incolla e import
@@ -759,6 +798,15 @@ export function showEditor(app, { side = null, embed = null } = {}) {
       () => toast(`"${deck.name}" copied as YDK`),
       () => toast("Could not write to the clipboard", { kind: "error" })
     );
+  }
+
+  async function copyOmega(list) {
+    try {
+      await navigator.clipboard?.writeText(await toOmega(list));
+      toast("Omega deck code copied");
+    } catch (e) {
+      toast(`Omega code not copied: ${e.message}`, { kind: "error" });
+    }
   }
 
   async function pasteDeck() {
@@ -783,6 +831,8 @@ export function showEditor(app, { side = null, embed = null } = {}) {
   // Mazzo importato: dentro il mazzo aperto se è vuoto, altrimenti in un mazzo nuovo.
   async function importHere(d) {
     if (!d) return;
+    // Collezione di un draft: solo carte del pool; tra i duelli il mazzo si cambia una carta alla volta.
+    if (pool) return pool.lock ? toast("You cannot paste a deck between Duels", { kind: "error" }) : poolImport(d);
     // Decklist di una combo: la lista importata sostituisce quella attuale.
     if (embed) {
       if (!isEmptyDeck(deck) && !(await confirmModal("Replace the decklist?", `The current list is replaced by "${d.name}".`, "Replace", "Cancel"))) return;
@@ -805,8 +855,7 @@ export function showEditor(app, { side = null, embed = null } = {}) {
       return;
     }
     if (!(await confirmLeave())) return;
-    addDeck(d);
-    toast(`Imported as new deck "${d.name}"`);
+    if (addDeck(d)) toast(`Imported as new deck "${d.name}"`);
   }
 
   // ------------------------------------------------------------ barra superiore
@@ -863,17 +912,20 @@ export function showEditor(app, { side = null, embed = null } = {}) {
 
   // Nuovo mazzo (creazione = salvataggio immediato) e apertura come bozza.
   const addDeck = (d) => {
-    decks.push(cloneDeck(d));
-    saveDecks(decks);
+    if (!storeDeck(cloneDeck(d))) return false;
+    decks = loadDecks();
     openDeck(d);
+    return true;
   };
 
   // Elimina i mazzi indicati; ne resta sempre almeno uno (vuoto) da modificare.
   const deleteDecks = (ids) => {
-    forgetItems("deck", ids);
+    if (!removeDecks(ids)) return;
     decks = decks.filter((d) => !ids.includes(d.id));
-    if (!decks.length) decks.push(emptyDeck());
-    saveDecks(decks);
+    if (!decks.length) {
+      decks.push(emptyDeck());
+      storeDeck(decks[0]);
+    }
     if (ids.includes(deck.id)) openDeck(decks[0]); // la bozza del mazzo eliminato si perde
     else refreshDeckSel();
     toast(ids.length === 1 ? "Deck deleted" : `${ids.length} decks deleted`);
@@ -977,7 +1029,7 @@ export function showEditor(app, { side = null, embed = null } = {}) {
       ["Share (friend or link)…", async () => (await import("./deck-share.js")).shareDeck(deck)],
       ["Download .ydk", () => download(`${deck.name}.ydk`, toYdk(deck))],
       ["Copy ydke://", () => navigator.clipboard?.writeText(toYdke(deck)).then(() => toast("ydke:// link copied"))],
-      ["Copy Omega code", async () => navigator.clipboard?.writeText(await toOmega(deck)).then(() => toast("Omega deck code copied"))],
+      ["Copy Omega code", () => copyOmega(deck)],
       ["Clipboard (Recipe)", () => navigator.clipboard?.writeText(toRecipe(deck)).then(() => toast("Card list copied (Omega Recipe format)"))],
       ["Copy YDK text (Ctrl+C)", copyDeck],
       ["Image (.png)", async () => {
@@ -1012,6 +1064,15 @@ export function showEditor(app, { side = null, embed = null } = {}) {
     h("button.btn.primary", {
       onclick: () => {
         const errs = validateDeck(deck, banlist, { allowUnofficial: side.allowUnofficial, pointCap: side.pointCap, noLimits: side.noLimits });
+        // Torneo: divisione valida rispetto alla decklist registrata (net/tcg-tour.js: sideErrors).
+        errs.push(...(side.check?.(deck) ?? []));
+        // Durante gli scambi una parte può andare oltre il massimo (moveCard): qui deve essere tornata nei limiti.
+        if (!errs.length) {
+          for (const p of ["main", "extra", "side"]) {
+            const max = Math.max(MAX[p], side.deck[p]?.length ?? 0);
+            if (deck[p].length > max) errs.push(`${PART_NAME[p]} Deck: ${deck[p].length} cards, at most ${max}.`);
+          }
+        }
         if (errs.length) return alertModal("Invalid Deck", errs.slice(0, 8).join("\n"));
         side.onDone(cloneDeck(deck));
       },
@@ -1190,7 +1251,7 @@ export function showEditor(app, { side = null, embed = null } = {}) {
     menu("Export ▾", [
       ["Download .ydk", () => download(`${embed.title}.ydk`, toYdk({ ...poolExport(), name: embed.title }))],
       ["Copy ydke://", () => navigator.clipboard?.writeText(toYdke(poolExport())).then(() => toast("ydke:// link copied"))],
-      ["Copy Omega code", async () => navigator.clipboard?.writeText(await toOmega(poolExport())).then(() => toast("Omega deck code copied"))],
+      ["Copy Omega code", () => copyOmega(poolExport())],
       ["Clipboard (Recipe)", () => navigator.clipboard?.writeText(toRecipe(poolExport())).then(() => toast("Card list copied (Omega Recipe format)"))],
       ["Copy YDK text", () => navigator.clipboard?.writeText(toYdk({ ...poolExport(), name: embed.title })).then(() => toast("Copied as YDK"))],
     ]),
@@ -1391,7 +1452,7 @@ export function showEditor(app, { side = null, embed = null } = {}) {
       });
       return;
     }
-    if (side && deck[part].length >= MAX[part]) return toast(`${PART_NAME[part]} Deck is full`, { kind: "error" });
+    // Side tra i duelli: con il mazzo pieno uno scambio passa per una parte oltre il massimo, si controlla su Ready.
     if (side && part === "side" && swapped() >= SIDE_SWAPS) return toast(`You can swap at most ${SIDE_SWAPS} cards`, { kind: "error" });
     // Main↔Extra non cambia per tipo: l'indice di destinazione vale solo se la parte è quella richiesta
     change(() => {

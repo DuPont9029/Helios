@@ -37,7 +37,7 @@ import { initCoaching } from "./ui/coaching.js";
 import { version } from "../package.json";
 import { initMobile, isMobile } from "./ui/mobile.js";
 import { avatarEl } from "./ui/profile-card.js";
-import { identity } from "./net/identity.js";
+import { identity, identitySaved } from "./net/identity.js";
 import { cachedLeaderboard } from "./net/elo.js";
 import { titleOf } from "./data/titles.js";
 import { namesActive, provisionalName, OG_LIMIT } from "./net/names.js";
@@ -87,7 +87,11 @@ document.addEventListener("contextmenu", (e) => {
   back.click();
 });
 
+/** La pagina aperta ha modifiche non salvate (deck builder, editor dei formati)? Si chiede: false = si resta. */
+const okToLeave = async () => !app.confirmLeave || (await app.confirmLeave());
+
 function leaveCurrent() {
+  app.confirmLeave = null;
   app.onLeave?.();
   app.onLeave = null;
   if (app.current) {
@@ -317,10 +321,18 @@ onInvite((inv) => {
   tick();
   const timer = setInterval(() => (inv.expires * 1000 <= Date.now() ? m.close("expired") : tick()), 1000);
   document.title = `(invite) ${document.title.replace(/^\(invite\) /, "")}`;
-  m.result.then((v) => {
+  m.result.then(async (v) => {
     clearInterval(timer);
     openInvites.delete(inv.id);
     document.title = document.title.replace(/^\(invite\) /, "");
+    // Modifiche non salvate: si chiede prima di accettare; intanto l'invito può essere ritirato o scadere.
+    if (v === true) {
+      let gone = null;
+      openInvites.set(inv.id, { close: (why) => (gone = why) });
+      const ok = await okToLeave();
+      openInvites.delete(inv.id);
+      v = gone ?? (inv.expires * 1000 <= Date.now() ? "expired" : ok);
+    }
     if (v === "cancelled") return toast(`${inv.name} withdrew the invite`);
     if (v === "expired") return toast(`The invite from ${inv.name} expired`);
     replyInvite(inv, v === true);
@@ -362,6 +374,15 @@ window.addEventListener("resize", fitScreen);
 // Entrando e uscendo dal duello cambia la larghezza di riferimento.
 new MutationObserver(fitScreen).observe(app.root, { childList: true });
 
+// Un salvataggio non riuscito (spazio del browser pieno): si dice sempre, da qualunque pagina arrivi.
+let lastStoreError = { message: "", at: 0 };
+window.addEventListener("helios-store-error", (e) => {
+  const { message } = e.detail;
+  if (message === lastStoreError.message && Date.now() - lastStoreError.at < 5000) return;
+  lastStoreError = { message, at: Date.now() };
+  toast(message, { kind: "error", ms: 8000 });
+});
+
 async function boot() {
   const status = h("div.boot-status", "Loading…");
   app.root.append(h("div.boot", h("div.logo.big", h("span.logo-mark", "◆"), h("span", "HELI"), h("b", "OS")), status));
@@ -398,6 +419,7 @@ async function boot() {
     if (location.hash === "#ai-vs-ai") return aiVsAi();
     // In duello la presenza porta le chiavi per guardarlo (solo gli amici la leggono, vedi net/spectate.js).
     startSocial({ status: () => (inDuel() ? "duel" : "online"), watch: () => app.current?.broadcast?.info() ?? null });
+    if (!identitySaved()) toast("This browser is not saving your profile (storage full or blocked): it disappears when you reload the page. See Settings → Profile", { kind: "error", ms: 8000 });
     // Tornei a premi (nascosti): inviti agli arbitri e tornei da arbitrare, solo per chi li ha sbloccati.
     if (prizeUnlocked())
       import("./prize/ui.js")
@@ -417,7 +439,12 @@ async function boot() {
     const openCardLink = () => {
       const m = location.hash.match(/^#p\/([0-9a-zA-Z]+)$/);
       if (!m) return false;
-      import("./ui/profile-card.js").then((pc) => pc.showProfilePage(app, m[1]));
+      import("./ui/profile-card.js").then(async (pc) => {
+        // Si resta sulla pagina con le modifiche non salvate: il link non è più nell'indirizzo, si può riaprire.
+        if (!(await okToLeave())) return history.replaceState(null, "", location.pathname + location.search);
+        app.confirmLeave = null;
+        pc.showProfilePage(app, m[1]);
+      });
       return true;
     };
     window.addEventListener("hashchange", openCardLink);

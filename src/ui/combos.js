@@ -17,7 +17,7 @@ import { DUEL_MODES, LOC, POS, TYPE } from "../core/constants.js";
 import { DuelSession } from "../duel/session.js";
 import {
   ComboTrainer, ComboRecorder, START_PHASES, STEP_ACTIONS, NO_CARD, NOTES_MAX, stepText, detailText, detailCodes, cleanStep, cleanSetup, cleanCards, cardEffects,
-  loadComboStore, saveComboStore, comboToCode, comboFromCode, detectCards, comboDeck, interruptsOutsideBoard, isSheetCode,
+  loadComboStore, saveComboStore, refreshComboStore, comboToCode, comboFromCode, detectCards, comboDeck, interruptsOutsideBoard, isSheetCode,
   loadBoards, saveBoards, boardToCode, boardFromCode,
 } from "../duel/trainer.js";
 import { canRecordVideo, startVideo, showVideo, videoErrorText } from "./video-capture.js";
@@ -59,23 +59,38 @@ export function showComboTrainer(app, { review } = {}) {
   const store = loadComboStore();
   const list = h("div.combo-list");
   const panel = h("div.combo-panel");
+  /** false se non si riesce a salvare (l'avviso è già sullo schermo): niente conferme. */
   const save = () => {
-    saveComboStore(store);
+    const ok = saveComboStore(store);
     renderTab();
+    return ok;
+  };
+  // Com'era una combo quando si è aperto il suo editor: se intanto è cambiata in un'altra scheda, quella resta come copia.
+  const openedFrom = new WeakMap();
+  const edit = async (c, opts) => {
+    const from = JSON.stringify(c);
+    const v = await editCombo(c, { decks, ...opts });
+    if (v) openedFrom.set(v, from);
+    return v;
   };
   const ctx = {
     app, store, decks, save,
-    /** Aggiunge (o sostituisce) una combo nell'archivio. */
+    /** Aggiunge (o sostituisce) una combo nell'archivio. Restituisce null se non si riesce a salvarla. */
     put: (c) => {
+      refreshComboStore(store);
       c.updated = Date.now(); // per l'ordine "Most recent"
       const i = store.combos.findIndex((x) => x.id === c.id);
+      const now = store.combos[i];
+      if (now && openedFrom.has(c) && JSON.stringify(now) !== openedFrom.get(c)) {
+        store.combos.push({ ...structuredClone(now), id: uid(), name: `${now.name} (other tab)` });
+        toast(`"${now.name}" was changed in another tab too: that version is kept as "${now.name} (other tab)"`, { kind: "error", ms: 7000 });
+      }
       if (i >= 0) store.combos[i] = c;
       else store.combos.push(c);
-      save();
-      return c;
+      return save() ? c : null;
     },
     remove: (c) => removeCombo(c),
-    edit: (c, opts) => editCombo(c, { decks, ...opts }),
+    edit,
     newCombo: (opts) => newCombo(opts),
     importCombo,
     practice: (c, opts) => practice(app, c, opts),
@@ -108,8 +123,7 @@ export function showComboTrainer(app, { review } = {}) {
     const copy = { ...structuredClone(c), id: uid(), parent: rootId, branch: label.trim().slice(0, 40) || "Variant" };
     copy.name = c.name;
     const v = await editCombo(copy, { decks });
-    if (!v) return null;
-    ctx.put(v);
+    if (!v || !ctx.put(v)) return null;
     toast(`Variant saved: "${v.name} — ${v.branch}"`);
     return v;
   }
@@ -158,7 +172,7 @@ export function showComboTrainer(app, { review } = {}) {
           h("button.btn", { title: "Combo sheet: steps with the cards, notes, cards needed and variants", onclick: () => schema(c) }, icon("view_timeline")),
           h("button.btn", { title: "New variant of this combo (a copy to change: other cards, other line…)", onclick: () => fork(c) }, icon("fork_right")),
           h("button.btn", { title: "Share the combo or record a video of it", onclick: () => exportCombo(app, c) }, icon("ios_share")),
-          h("button.btn", { title: "Edit", onclick: () => editCombo(c, { decks }).then((v) => v && ctx.put(v)) }, icon("edit")),
+          h("button.btn", { title: "Edit", onclick: () => edit(c).then((v) => v && ctx.put(v)) }, icon("edit")),
           h("button.btn.danger", { title: "Delete", onclick: () => removeCombo(c) }, icon("delete"))
         )
       )
@@ -171,8 +185,7 @@ export function showComboTrainer(app, { review } = {}) {
       const mine = { ...structuredClone(c), id: uid() };
       delete mine.base;
       delete mine.deckName;
-      ctx.put(mine);
-      toast(`Copied to your combos: "${mine.name}"`);
+      if (ctx.put(mine)) toast(`Copied to your combos: "${mine.name}"`);
     };
     return h(
       "div.combo-row.base",
@@ -403,12 +416,11 @@ export function showComboTrainer(app, { review } = {}) {
   }
 
   const tabs = h("div.tabs.big.combo-tabs");
-  // combo e spreadsheet arrivati dal backup sul profilo mentre il Trainer è aperto (uno spreadsheet aperto resta com'è)
+  // combo e spreadsheet arrivati dal backup sul profilo o cambiati in un'altra scheda mentre il Trainer è aperto (la
+  // pagina di uno spreadsheet aperto non si ridisegna)
   const onSynced = () => {
     if (!root.isConnected || !tabs.isConnected) return window.removeEventListener("helios-store-synced", onSynced);
-    const fresh = loadComboStore();
-    store.combos = fresh.combos;
-    store.sheets = fresh.sheets;
+    refreshComboStore(store);
     if (!view.sheetId) renderTab();
   };
   window.addEventListener("helios-store-synced", onSynced);
@@ -714,7 +726,14 @@ function editCombo(combo, { decks = loadDecks(), cards = null, setup = false, tr
     if (from === to || to < 0 || to >= c.steps.length) return;
     const [s] = c.steps.splice(from, 1);
     c.steps.splice(to, 0, s);
+    // Ogni hand trap segue il passo dopo cui si usa (after = numero di quel passo; 0 = dall'inizio).
+    c.interrupts.forEach((x) => {
+      if (x.after === from + 1) x.after = to + 1;
+      else if (from < to && x.after > from + 1 && x.after <= to + 1) x.after--;
+      else if (from > to && x.after > to && x.after <= from) x.after++;
+    });
     renderSteps();
+    renderSetup();
     snap();
   }
 
@@ -1274,7 +1293,7 @@ function editCombo(combo, { decks = loadDecks(), cards = null, setup = false, tr
     if (same >= 0 && !(await confirmModal("Save board state", `Replace the saved board state "${board.name}"?`, "Replace", "Cancel"))) return;
     if (same >= 0) list[same] = { ...board, id: list[same].id };
     else list.unshift(board);
-    saveBoards(list);
+    if (!saveBoards(list)) return;
     const code = boardToCode(board);
     navigator.clipboard?.writeText(code).then(() => toast(`Board state saved: "${board.name}" (code copied)`), () => toast(`Board state saved: "${board.name}"`));
     if (!navigator.clipboard?.writeText) toast(`Board state saved: "${board.name}"`);
@@ -1307,8 +1326,9 @@ function editCombo(combo, { decks = loadDecks(), cards = null, setup = false, tr
               title: "Delete this saved board state",
               onclick: async () => {
                 if (!(await confirmModal("Delete board state", `Delete the saved board state "${b.name}"?`, "Delete", "Cancel", { danger: true, top: true }))) return;
-                list = list.filter((x) => x.id !== b.id);
-                saveBoards(list);
+                const rest = loadBoards().filter((x) => x.id !== b.id);
+                if (!saveBoards(rest)) return;
+                list = rest;
                 draw();
               },
             }, icon("delete")),

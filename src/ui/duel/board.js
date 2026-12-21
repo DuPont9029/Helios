@@ -107,8 +107,9 @@ export class Board {
     zone(me, LOC.REMOVED, 0, "pile removed", 3, 7);
     // Zone pendulum separate (solo Master Rule 3).
     // Ogni zona ha la gemma della sua scala (sinistra = 6, destra = 7 dal punto di vista del proprietario).
-    zone(op, LOC.SZONE, 7, "pz pz-op", 3, 2).append(pendulumGem("right", "", this.gems(op)));
-    zone(op, LOC.SZONE, 6, "pz pz-op", 3, 6).append(pendulumGem("left", "", this.gems(op)));
+    // Le mie stanno ai lati; quelle dell'avversario al posto delle Extra Monster Zone, che in quella regola non ci sono.
+    zone(op, LOC.SZONE, 7, "pz pz-op", 3, 3).append(pendulumGem("right", "", this.gems(op)));
+    zone(op, LOC.SZONE, 6, "pz pz-op", 3, 5).append(pendulumGem("left", "", this.gems(op)));
     zone(me, LOC.SZONE, 6, "pz", 3, 2).append(pendulumGem("left", "", this.gems(me)));
     zone(me, LOC.SZONE, 7, "pz", 3, 6).append(pendulumGem("right", "", this.gems(me)));
     this.centerEl = h("div.field-center");
@@ -166,7 +167,7 @@ export class Board {
     this.cardEls.clear();
     this.tagUsed = new Set();
     for (const z of new Set(this.zoneEls.values())) {
-      z.querySelectorAll(".card, .zone-badge, .stat, .stat-level, .materials, .pz-mark, .card-tag").forEach((n) => n.remove());
+      z.querySelectorAll(".card, .zone-badge, .stat, .stat-level, .materials, .pz-mark, .card-tag, .counter-tokens").forEach((n) => n.remove());
       z.classList.remove("occupied");
     }
     for (let p = 0; p < 2; p++) {
@@ -182,8 +183,14 @@ export class Board {
       this.renderHand(p, ps.hand);
     }
     // Le zone pendulum separate si mostrano solo se usate.
-    this.field.classList.toggle("has-pz", [0, 1].some((p) => snap.players[p].szone[6] || snap.players[p].szone[7]));
+    this.showPz();
     this.applyHighlights();
+  }
+
+  /** Zone Pendulum separate: visibili se occupate o, mentre si sceglie una zona, se sono tra quelle proposte. */
+  showPz(picking = []) {
+    const used = [0, 1].some((p) => this.snapshot?.players[p].szone[6] || this.snapshot?.players[p].szone[7]);
+    this.field.classList.toggle("has-pz", used || picking.some((z) => z.location === LOC.SZONE && (z.sequence === 6 || z.sequence === 7)));
   }
 
   renderFieldCard(p, loc, seq, info) {
@@ -426,6 +433,7 @@ export class Board {
 
   /** Evidenzia zone libere; restituisce una Promise con la chiave scelta. */
   pickZone(places) {
+    this.showPz(places);
     return new Promise((resolve) => {
       const els = [];
       for (const pl of places) {
@@ -442,6 +450,7 @@ export class Board {
           delete z.dataset.pickKey;
         }
         this.zonePicker = null;
+        this.showPz();
         resolve(k);
       };
     });
@@ -453,6 +462,7 @@ export class Board {
       delete z.dataset.pickKey;
     });
     this.zonePicker = null;
+    this.showPz();
   }
 
   /** Evidenzia carte/zone coinvolte (bersagli, carte selezionate dall'avversario...). */

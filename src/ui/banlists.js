@@ -2,7 +2,7 @@
 // modifica, nella schermata del deck builder con quattro parti: Forbidden, Limited, Semi-Limited e Unlimited (il tasto
 // destro sposta una carta alla parte dopo). I menu delle banlist (banlistSelect) hanno la voce "Custom banlists…".
 import { h, clear, icon } from "./dom.js";
-import { openModal, toast, confirmModal } from "./modal.js";
+import { openModal, toast, confirmModal, alertModal } from "./modal.js";
 import { miniCards } from "./card.js";
 import { db } from "../data/db.js";
 import { customBanlists, saveCustomBanlist, deleteCustomBanlist, banlistToCode, banlistFromCode, BANLIST_PREFIX } from "../data/custom-banlists.js";
@@ -61,6 +61,16 @@ const counts = (b) => {
   return n;
 };
 
+/** Esegue un salvataggio; se non riesce (es. spazio del browser pieno) lo dice e restituisce null. */
+async function trySave(fn) {
+  try {
+    return fn();
+  } catch (e) {
+    await alertModal("Banlist not saved", e.message);
+    return null;
+  }
+}
+
 /** Finestra delle banlist personalizzate. Restituisce il nome dell'ultima creata o modificata (o null). */
 export async function openBanlistManager() {
   let picked = null;
@@ -80,10 +90,10 @@ export async function openBanlistManager() {
                 !b.whitelist && forbidden.length ? miniCards(forbidden.slice(0, 8)) : null),
               h("div.banlist-actions",
                 h("button.btn.small.primary", { onclick: async () => { const v = await editBanlist(b); if (v) { picked = v.name; render(); } } }, icon("edit"), " Edit"),
-                h("label.check.small", { title: "Only the listed cards can be used (the others are Forbidden)" }, h("input", { type: "checkbox", checked: b.whitelist, onchange: (e) => { picked = saveCustomBanlist({ ...b, whitelist: e.target.checked }).name; render(); } }), "Whitelist"),
+                h("label.check.small", { title: "Only the listed cards can be used (the others are Forbidden)" }, h("input", { type: "checkbox", checked: b.whitelist, onchange: async (e) => { const v = await trySave(() => saveCustomBanlist({ ...b, whitelist: e.target.checked })); if (v) picked = v.name; render(); } }), "Whitelist"),
                 h("button.btn.small", { title: "Copy the banlist code (import it in another Helios)", onclick: () => copyCode(b) }, icon("content_copy")),
-                h("button.btn.small.ghost", { title: "Rename", onclick: async () => { const n = await askName("Rename banlist", b.name); if (n) { picked = saveCustomBanlist({ ...b, name: n }).name; render(); } } }, icon("drive_file_rename_outline")),
-                h("button.btn.small.ghost", { title: "Delete", onclick: async () => { if (await confirmModal("Delete banlist?", `"${b.name}" will be removed.`, "Delete", "Cancel")) { deleteCustomBanlist(b.id); if (picked === b.name) picked = null; render(); } } }, icon("delete")))
+                h("button.btn.small.ghost", { title: "Rename", onclick: async () => { const n = await askName("Rename banlist", b.name); const v = n && (await trySave(() => saveCustomBanlist({ ...b, name: n }))); if (v) { picked = v.name; render(); } } }, icon("drive_file_rename_outline")),
+                h("button.btn.small.ghost", { title: "Delete", onclick: async () => { if (await confirmModal("Delete banlist?", `"${b.name}" will be removed.`, "Delete", "Cancel")) { if (!(await trySave(() => { deleteCustomBanlist(b.id); return true; }))) return; if (picked === b.name) picked = null; render(); } } }, icon("delete")))
             );
           })
         : [h("p.muted", "No custom banlists yet. Start from an official banlist or from an empty one, then add cards as in the deck builder.")])
@@ -121,16 +131,20 @@ async function newBanlist() {
   }).result;
   if (!ok) return null;
   const base = db.banlists.find((b) => b.name === from.value);
-  const b = saveCustomBanlist({ name: name.value, whitelist: !!base?.whitelist, cards: { ...(base?.cards ?? {}) } });
+  const b = await trySave(() => saveCustomBanlist({ name: name.value, whitelist: !!base?.whitelist, cards: { ...(base?.cards ?? {}) } }));
+  if (!b) return null;
   return (await editBanlist(b)) ?? b;
 }
 
-/** Modifica nel deck builder: le carte nelle quattro parti; Save salva la banlist. */
-async function editBanlist(b) {
+/**
+ * Modifica nel deck builder: le carte nelle quattro parti; Save salva la banlist. Se il salvataggio non riesce lo dice e
+ * riapre la modifica con le carte com'erano (draft), così non si perde niente.
+ */
+async function editBanlist(b, draft = b) {
   const parts = LIMITS.map(([key, label, lim]) => ({
     key,
     label,
-    cards: Object.entries(b.cards).filter(([, v]) => v === lim).map(([k]) => +k).filter((c) => db.cards.has(c)),
+    cards: Object.entries(draft.cards).filter(([, v]) => v === lim).map(([k]) => +k).filter((c) => db.cards.has(c)),
     hint: lim === 3 ? (b.whitelist ? "Allowed with 3 copies" : "Free again (only to override a copied list)") : `${lim} ${lim === 1 ? "copy" : "copies"}`,
   }));
   const v = await openCardCollector({
@@ -146,7 +160,8 @@ async function editBanlist(b) {
   // Le carte della lista che non sono nei dati del client (non si vedono nel deck builder) restano come erano.
   const cards = Object.fromEntries(Object.entries(b.cards).filter(([k]) => !db.cards.has(+k)));
   for (const [key, , lim] of LIMITS) for (const c of new Set(v[key])) if (cards[c] === undefined) cards[c] = lim;
-  const saved = saveCustomBanlist({ ...b, cards });
+  const saved = await trySave(() => saveCustomBanlist({ ...b, cards }));
+  if (!saved) return editBanlist(b, { ...b, cards });
   toast(`Banlist saved: "${saved.name}"`);
   return saved;
 }

@@ -7,6 +7,7 @@ import { evalMinMax, evalMinMaxGrad, srgbToLinear, decodeF32 } from './curves.js
 import { blendInfo, colorFromUnity, applyBlend } from './materials.js';
 
 const MAX_CAP = 1500;
+const MAX_BURSTS = 200; // raffiche di un sistema in un solo passo; quelle in più partono nei passi dopo
 const _v = new THREE.Vector3(), _v2 = new THREE.Vector3(), _q = new THREE.Quaternion(), _s = new THREE.Vector3();
 const _m = new THREE.Matrix4(), _e = new THREE.Euler();
 const _col = [0, 0, 0, 0], _col2 = [0, 0, 0, 0];
@@ -241,18 +242,18 @@ export class ParticleSystem {
         const tn = Math.min(1, Math.max(0, this.t / P.dur));
         const rate = evalMinMax(P.emit.rate, tn, Math.random());
         this.emitAcc += rate * Math.min(dt, Math.max(0, this.t));
-        let k = Math.floor(this.emitAcc);
-        this.emitAcc -= k;
-        while (k-- > 0) this.spawn(tn);
+        const k = Math.floor(this.emitAcc);
+        this.emitAcc = Number.isFinite(k) ? this.emitAcc - k : 0;
+        this.emit(k, tn);
+        let bursts = 0;
         P.emit.bursts.forEach((b, i) => {
           const cycles = b.cycles || 1;
-          while (this.burstDone[i] < cycles) {
+          while (this.burstDone[i] < cycles && bursts++ < MAX_BURSTS) {
             const bt = b.t + this.burstDone[i] * (b.interval || 0.01);
             if (this.t >= bt && bt <= P.dur) {
               this.burstDone[i]++;
               if (Math.random() <= (b.p ?? 1)) {
-                let cnt = Math.round(evalMinMax(b.n, tn, Math.random()));
-                while (cnt-- > 0) this.spawn(tn);
+                this.emit(Math.round(evalMinMax(b.n, tn, Math.random())), tn);
               }
             } else break;
           }
@@ -282,6 +283,11 @@ export class ParticleSystem {
       out.divide(_s);
     }
     return out;
+  }
+
+  /** Crea n particelle, al massimo quelle che ci stanno: con un conteggio enorme nel file il ciclo bloccava la pagina. */
+  emit(n, tn) {
+    for (let k = Math.min(n, this.cap - this.n); k > 0; k--) this.spawn(tn);
   }
 
   spawn(tn) {

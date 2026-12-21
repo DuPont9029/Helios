@@ -526,8 +526,17 @@ export class FieldStage {
   damage(side, lp, startLP) {
     if (!this.field) return;
     const name = side === 0 ? "near" : "far";
-    this.field.trigger(HIT, name);
+    this.safely(() => this.field.trigger(HIT, name));
     this.syncLP(side, lp, startLP);
+  }
+
+  /** Le animazioni del campo sono solo decorazione: un file importato con qualcosa che manca non ferma il duello. */
+  safely(fn) {
+    try {
+      fn();
+    } catch (e) {
+      console.warn("3D field animation", e);
+    }
   }
 
   /** Porta il danneggiamento del lato alla fase dei suoi LP (dopo un ripristino del duello torna intatto). */
@@ -537,14 +546,14 @@ export class FieldStage {
     const k = lp / (startLP || 8000);
     const want = lp <= 0 ? 4 : k <= 0.25 ? 3 : k <= 0.5 ? 2 : k <= 0.75 ? 1 : 0;
     if (want < this.stage[side]) {
-      for (const s of this.field.sides) if (s.name === name) s.resetPhases();
+      for (const s of this.field.sides) if (s.name === name) this.safely(() => s.resetPhases());
       this.stage[side] = 0;
     }
     // Una fase alla volta: ogni transizione ha la sua animazione.
     let delay = 0;
     while (this.stage[side] < want) {
       const label = BREAK[this.stage[side]++];
-      this.later(delay, () => this.field?.trigger(label, name));
+      this.later(delay, () => this.safely(() => this.field?.trigger(label, name)));
       delay += 1400;
     }
   }

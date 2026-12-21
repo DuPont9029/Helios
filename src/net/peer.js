@@ -113,6 +113,11 @@ export class PeerLink extends EventTarget {
     if (this.channel?.readyState === "open") this.channel.send(encode(obj));
   }
 
+  /** Byte al massimo per messaggio: il DataChannel non divide i messaggi e oltre questo limite send() dà errore. */
+  get maxMessage() {
+    return this.pc.sctp?.maxMessageSize || 256 * 1024;
+  }
+
   /** Tipo di percorso scelto da ICE: "host" (LAN), "srflx" (diretto via STUN), "relay" (TURN). */
   routeInfo() {
     return routeOf(this.pc);

@@ -6,8 +6,10 @@ import { publishRecord, fetchRecords } from "../net/tournament-store.js";
 import { identity } from "../net/identity.js";
 import { prizeUnlocked } from "./unlock.js";
 import { publishReviews } from "./arbiters.js";
+import { ARBITER_GONE_S } from "./escrow.js";
 
 const KEY = "ygoweb.arbDuty";
+const TO_PAY = "ygoweb.arbToPay";
 const REVIEWED = "ygoweb.arbReviewed";
 const EVERY_MS = 2 * 60 * 1000;
 export const ALIVE_GRACE_S = 5 * 60;
@@ -35,6 +37,9 @@ export function addDuty(code) {
 
 export const myDuties = () => load(KEY).map((d) => d.code);
 
+/** Tornei finiti di cui sono arbitro, ancora da pagare (escrow-run.js li toglie dai giri quando sono chiusi). */
+export const payDuties = () => load(TO_PAY).map((d) => d.code);
+
 async function beat(d) {
   const keys = await tourKeys(d.code);
   const recs = await fetchRecords(keys, ANYONE);
@@ -46,7 +51,15 @@ async function beat(d) {
   const listed = t?.arbiters?.list.some((a) => a.pk === me);
   const stale = Date.now() - d.at > 15 * 60 * 1000;
   if (t?.state?.done || (t?.arbiters && !listed) || (!t?.arbiters && stale)) {
-    if (t?.state?.done && listed) await publishRecord(keys, { type: "alive", id: "me" });
+    // Fine del torneo: un ultimo "alive", ma se c'ero già fino alla fine e si torna più tardi resta quello di prima (da
+    // quelle date tutti gli arbitri calcolano gli stessi compensi, vedi buildView).
+    if (t?.state?.done && listed) {
+      const last = Math.max(0, ...recs.filter((r) => r.type === "alive" && r.pk === me).map((r) => r.created));
+      const late = Date.now() / 1000 > (t.endAt ?? 0) + ARBITER_GONE_S;
+      if (!late || last < t.endAt - ARBITER_GONE_S) await publishRecord(keys, { type: "alive", id: "me" });
+    }
+    // Il servizio finisce, i pagamenti no: quelli li fa il motore dei depositi.
+    if (t?.state?.done && listed) save(TO_PAY, [...load(TO_PAY).filter((x) => x.code !== d.code), { code: d.code, at: Date.now() }]);
     save(KEY, load(KEY).filter((x) => x.code !== d.code));
     return;
   }
