@@ -25,6 +25,7 @@ import { eloRelays } from "../net/elo.js";
 import { uploadHistory, rememberUpload, forgetUpload } from "../data/uploads.js";
 import { fieldList, fieldsBase, fieldFiles, isZip, storedSize, forgetZips, useZipFile, BUILD_FIELDS_URL, BUILTIN_FIELDS } from "../data/fields3d.js";
 import { COACHING, CARD_TOOLS } from "../data/features.js";
+import { QUALITY } from "../field3d/quality.js";
 import { watchUnlock } from "../prize/unlock.js";
 import { prizeSettingsBox, setupArbiterInvites } from "../prize/ui.js";
 
@@ -864,7 +865,7 @@ function field3dPicker() {
     if (!f || t !== token) return;
     const { FieldStage } = await import("../field3d/stage.js");
     if (t !== token) return;
-    stage = new FieldStage(box, { fx: settings.field3dFx });
+    stage = new FieldStage(box, { fx: settings.field3dFx, quality: settings.graphics });
     stage.showcase();
     box.dataset.loading = "Loading…";
     try {
@@ -913,7 +914,9 @@ function field3dPicker() {
     thumb: (v) => h("span.prev-source", v.replace(/^https?:\/\//, "").slice(0, 60)),
     onPick: (v) => { url.value = settings.fieldsUrl = v; refresh(); },
   });
-  const fx = h("label.check", h("input", { type: "checkbox", checked: settings.field3dFx, onchange: (e) => { settings.field3dFx = e.target.checked; preview(); } }), "Particles and glow (turn off on slow computers)");
+  const fx = h("label.check", h("input", { type: "checkbox", checked: settings.field3dFx, onchange: (e) => { settings.field3dFx = e.target.checked; preview(); } }), "Particles and glow");
+  const graphics = h("select.select", { onchange: () => { settings.graphics = graphics.value; preview(); } }, ...Object.entries(QUALITY).map(([value, label]) => h("option", { value }, label)));
+  graphics.value = Object.hasOwn(QUALITY, settings.graphics) ? settings.graphics : "auto";
   const tilt = h("label.check", h("input", { type: "checkbox", checked: settings.field3dTilt, onchange: (e) => (settings.field3dTilt = e.target.checked) }), "Tilted view in the Duel (like Master Duel) instead of from above");
   refresh();
   return h(
@@ -928,6 +931,7 @@ function field3dPicker() {
     prev,
     h("label.field", h("span", "3D field"), select, status),
     box,
+    h("label.field", h("span", "Graphics quality"), graphics, h("small.muted", "Automatic lowers resolution and effects only when the Duel does not run smoothly on this device.")),
     fx,
     tilt
   );

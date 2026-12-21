@@ -55,13 +55,52 @@ export const THEMES = {
   },
 };
 
+const NEAR = 3; // oltre questa distanza una zona non colora più il tabellone (l'alone è sotto un livello di colore)
+const MAX_NEAR = 4; // zone vicine a un riquadro: con questa disposizione al massimo 4 (un vec4 di indici)
+
+/**
+ * Piano del tabellone a riquadri di 2 unità: ogni riquadro porta gli indici delle zone che lo toccano (-1 = finite),
+ * così lo shader guarda quelle due o tre e non tutte. È la parte più pesante del campo sulle GPU integrate.
+ */
+function boardGeometry(rects) {
+  const geo = new THREE.PlaneGeometry(SLAB[0] * 2, SLAB[1] * 2, SLAB[0], SLAB[1]).toNonIndexed();
+  const pos = geo.attributes.position;
+  const idx = new Float32Array(pos.count * 4).fill(-1);
+  for (let q = 0; q < pos.count; q += 6) {
+    let [x0, x1, z0, z1] = [Infinity, -Infinity, Infinity, -Infinity];
+    for (let v = q; v < q + 6; v++) {
+      const x = pos.getX(v);
+      const z = -pos.getY(v); // il piano è disteso con una rotazione: la y diventa -z
+      [x0, x1, z0, z1] = [Math.min(x0, x), Math.max(x1, x), Math.min(z0, z), Math.max(z1, z)];
+    }
+    const near = [];
+    rects.forEach(([x, z, w, h], i) => {
+      const dx = Math.max(x0 - (x + w), x - w - x1, 0);
+      const dz = Math.max(z0 - (z + h), z - h - z1, 0);
+      if (Math.hypot(dx, dz) <= NEAR) near.push(i);
+    });
+    near.slice(0, MAX_NEAR).forEach((i, k) => {
+      for (let v = q; v < q + 6; v++) idx[v * 4 + k] = i;
+    });
+  }
+  geo.setAttribute("aNear", new THREE.BufferAttribute(idx, 4));
+  return geo;
+}
+
 const BOARD_VERT = /* glsl */ `
+  #ifdef ZONES
+    attribute vec4 aNear;
+    flat varying vec4 vNear;
+  #endif
   varying vec2 vXZ;
   varying vec2 vUv;
   void main() {
     vec4 w = modelMatrix * vec4(position, 1.0);
     vXZ = w.xz;
     vUv = uv;
+    #ifdef ZONES
+      vNear = aNear;
+    #endif
     gl_Position = projectionMatrix * viewMatrix * w;
   }
 `;
@@ -80,6 +119,7 @@ const BOARD_FRAG = /* glsl */ `
   uniform vec3 uEdgeTheirs, uLine, uLineMine, uLineTheirs, uTintMine, uTintTheirs, uSun, uCenter, uEdge, uStoneLo, uStoneHi, uVeins, uHit3, uDanger;
   varying vec2 vXZ;
   varying vec2 vUv;
+  flat varying vec4 vNear;
 
   float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
   float noise(vec2 p) {
@@ -107,14 +147,19 @@ const BOARD_FRAG = /* glsl */ `
     // Zone: contorno inciso che brilla, interno appena più chiaro.
     float glow = 0.0;
     float inside = 0.0;
-    for (int i = 0; i < N; i++) {
+    for (int j = 0; j < ${MAX_NEAR}; j++) {
+      int i = int(vNear[j]);
+      if (i < 0) break;
       vec4 z = uZones[i];
       float d = roundBox(p - z.xy, z.zw, 0.55);
+      if (d > ${NEAR.toFixed(1)}) continue;
       float k = uKinds[i];
       float line = smoothstep(0.16, 0.0, abs(d));
-      // Danneggiato, il contorno si spezza a tratti (sempre di più a ogni fase) che tremolano.
-      float cut = noise(vec2(atan(p.y - z.y, p.x - z.x) * 3.0 + float(i) * 7.3, floor(uTime * (1.0 + dmg * 2.0)) * step(2.5, dmg)));
-      line *= smoothstep(dmg * 0.17 - 0.05, dmg * 0.17 + 0.05, cut);
+      // Danneggiato, il contorno si spezza a tratti (sempre di più a ogni fase) che tremolano. Solo sul contorno.
+      if (line > 0.0) {
+        float cut = noise(vec2(atan(p.y - z.y, p.x - z.x) * 3.0 + float(i) * 7.3, floor(uTime * (1.0 + dmg * 2.0)) * step(2.5, dmg)));
+        line *= smoothstep(dmg * 0.17 - 0.05, dmg * 0.17 + 0.05, cut);
+      }
       float halo = exp(-max(d, 0.0) * 2.2) * 0.08 * step(0.0, d);
       // Angoli più accesi: piccole staffe sui quattro spigoli.
       vec2 q = abs(p - z.xy) - z.zw + 1.3;
@@ -149,9 +194,11 @@ const BOARD_FRAG = /* glsl */ `
     // Danno: un bagliore del colore del pericolo che sale dal bordo del lato e pulsa, più alto a ogni fase.
     float fromEdge = uSlab.y - abs(p.y);
     float reach = dmg * 4.0;
-    float beat = 0.75 + 0.25 * sin(uTime * (2.0 + dmg));
-    float smoke = fbm(p * 0.22 + vec2(0.0, uTime * 0.15));
-    col += uDanger * pow(smoothstep(reach, 0.0, fromEdge), 1.6) * step(0.01, dmg) * 0.12 * beat * (0.4 + smoke);
+    if (dmg >= 0.01 && fromEdge < reach) {
+      float beat = 0.75 + 0.25 * sin(uTime * (2.0 + dmg));
+      float smoke = fbm(p * 0.22 + vec2(0.0, uTime * 0.15));
+      col += uDanger * pow(smoothstep(reach, 0.0, fromEdge), 1.6) * 0.12 * beat * (0.4 + smoke);
+    }
 
     // Colpo: un'onda che parte dal centro del lato colpito e un lampo.
     vec2 hc = vec2(0.0, side < 0.5 ? -13.0 : 13.0);
@@ -234,6 +281,7 @@ export class HeliosField {
 
     const rects = zoneRects();
     this.board = new THREE.ShaderMaterial({
+      defines: { ZONES: 1 },
       vertexShader: BOARD_VERT,
       fragmentShader: BOARD_FRAG,
       uniforms: {
@@ -251,7 +299,7 @@ export class HeliosField {
       },
     });
     // Tabellone: una lastra con il piano disegnato dallo shader e i fianchi di pietra.
-    const top = new THREE.Mesh(new THREE.PlaneGeometry(SLAB[0] * 2, SLAB[1] * 2), this.board);
+    const top = new THREE.Mesh(boardGeometry(rects), this.board);
     top.rotation.x = -Math.PI / 2;
     top.position.y = 0;
     const stone = new THREE.MeshStandardMaterial({ color: 0x1b1a1f, roughness: 0.85, metalness: 0.2 });
