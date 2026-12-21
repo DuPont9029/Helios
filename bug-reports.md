@@ -126,8 +126,28 @@ Tre sezioni:
 ### Strumenti
 - [ ] **npm run feature annulla modifiche recenti**: spostare una voce riscrive il file letto all'avvio e perde le modifiche salvate nel frattempo (`scripts/feature.mjs:21`).
 
-### Sicurezza
-- [ ] **Controlli sui dati degli altri giocatori**: Grave. Alcuni dati ricevuti da altri giocatori non sono controllati abbastanza (messaggi di partita, risultati, tornei, draft, inviti, testo delle carte). I dettagli non sono qui perché il repository è pubblico.
+### Sicurezza e controlli
+- [ ] **Risposta vuota che ferma il duello**: Grave. Un `resp` con `response: null` supera il controllo dei messaggi e fa andare in errore il motore: il duello non finisce più, il timer non protegge e in classificata chi lo riceve può solo uscire, firmando la propria sconfitta (`src/net/guard.js:37`, `src/duel/session.js:537`).
+- [ ] **timeup accettato senza limite di tempo**: Grave. Un messaggio `timeup` dell'avversario chiude durante il side anche una serie senza tempo massimo, e il punteggio parziale viene registrato come risultato (`src/net/match.js:49`, `src/ui/play.js:515`).
+- [ ] **Abbandono dichiarato con una sola firma**: Grave. Per la classifica basta la firma di chi lo dichiara. Chi stacca la rete prima di perdere può trasformare la sconfitta in vittoria, anche con il client normale (`src/net/elo.js:267`).
+- [ ] **Partite diverse con lo stesso id**: Grave. La classifica raggruppa i risultati solo per id della partita: due chiavi qualsiasi che ne riusano uno possono far sparire la partita vera (`src/net/elo.js:272`).
+- [ ] **Identità non firmata nella stanza del torneo**: Grave. Il messaggio `here` dichiara una chiave senza provarla: un altro partecipante può spacciarsi per l'avversario e farsi mandare la decklist riservata (`src/net/tcg-tour.js:385`).
+- [ ] **Carte non draftate con Ctrl+V nel side**: Grave. Nel side di un draft Ctrl+V incolla anche carte che non sono nel pool, e nessun controllo successivo le ferma (`src/ui/editor.js:764`).
+- [ ] **Pool chiusi pubblicati in chiaro**: Grave. Con "Closed pool" i pick e poi il mazzo finiscono lo stesso sui relay, in chiaro e con la chiave del giocatore: gli altri al tavolo possono leggerli (`src/ui/draft-table.js:44`).
+- [ ] **Chiave di presenza non valida che blocca l'avvio**: Grave. Se un amico manda come chiave di presenza un valore fuori dalla curva (tutti zeri o tutti `f`), viene salvata e a ogni avvio l'app resta sulla schermata di caricamento (`src/net/social.js:228`).
+- [ ] **Pacchetti del vicino leggibili nel draft online**: la copia di sicurezza dei pacchetti va in chiaro al client di un altro giocatore, che può leggerli (`src/draft/net-draft.js:137`).
+- [ ] **Orario delle partite scelto da chi pubblica**: il limite di cinque partite al giorno e l'ordine della classifica usano la data scritta nell'evento (`src/net/elo.js:265`).
+- [ ] **Attesa del risultato singolo saltata**: i 10 minuti per contestare un risultato di torneo partono dalla data scritta da chi lo manda: con una data vecchia vale subito (`src/net/tcg-tour.js:219`).
+- [ ] **Password TURN negli inviti manuali**: il codice di invito contiene nome utente e password del server TURN personalizzato (`src/net/signaling.js:155`).
+- [ ] **Attributi HTML nelle note delle carte**: il Markdown delle note permette di inserire attributi HTML in un link. Nella build la CSP blocca gli script (`src/ui/markdown.js:11`, `src/ui/custom-cards.js:285`).
+- [ ] **Campo 3D con troppe particelle**: un pacchetto con conteggi enormi blocca la pagina (`src/field3d/particles.js:243`).
+
+### Tornei a premi
+- [ ] **Compenso dell'arbitro mai pagato**: Grave. L'indirizzo dell'arbitro si pubblica con un tag che nessuno scarica: la sua parte finisce ai vincitori (`src/prize/escrow-run.js:156`, `src/prize/escrow-run.js:103`).
+- [ ] **Un'iscrizione mancante sposta i premi**: Grave. Se manca l'indirizzo di un piazzato, la lista si accorcia e il secondo riceve la quota del primo (`src/prize/escrow.js:322`).
+- [ ] **Annullamento ignorato a torneo finito**: Grave. Se dopo l'annullamento arriva l'ultimo risultato, i rimborsi tornano a essere pagamenti dei premi (`src/prize/escrow.js:383`).
+- [ ] **Pagamento non ritentato**: Grave. L'ultima firma viene segnata come fatta prima dell'invio: se l'invio fallisce non si riprova più (`src/prize/escrow.js:265`).
+- [ ] **Punteggi diversi di due arbitri**: se due arbitri mandano risultati diversi nello stesso secondo, i client possono scegliere campioni diversi (`src/net/tcg-tour.js:152`).
 
 ---
 
