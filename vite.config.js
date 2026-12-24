@@ -26,6 +26,14 @@ const cspPlugin = {
     ctx.server ? html : html.replace(/<meta charset="utf-8" \/>/, (m) => `${m}\n    <meta http-equiv="Content-Security-Policy" content="${CSP}" />`),
 };
 
+// Il motore usa solo il core "sync": quello "jspi" (altri 1,2 MB) resta fuori dal worker.
+const noJspiCore = {
+  name: "helios-no-jspi",
+  enforce: "pre",
+  resolveId: (id) => (/ocgcore\.jspi-/.test(id) ? "\0no-jspi" : null),
+  load: (id) => (id === "\0no-jspi" ? "export default null" : null),
+};
+
 export default defineConfig(({ mode }) => {
   // npm run standalone: tutto in un solo bundle (worker e import dinamici compresi), poi
   // scripts/build-standalone.mjs lo incolla in un unico HTML insieme ai dati.
@@ -45,7 +53,8 @@ export default defineConfig(({ mode }) => {
     // monero-ts (tornei a premi) è scritto anche per Node: assert gli serve davvero, il resto (fs, http…) no.
     resolve: { alias: { assert: new URL("./src/prize/assert-shim.js", import.meta.url).pathname } },
     // Da file:// Chrome non avvia i worker "module" creati da un blob: nel file singolo il worker è classico (iife).
-    worker: standalone ? { format: "iife", rollupOptions: single } : { format: "es" },
+    // Il worker del motore è sempre un solo file, core WASM compreso: la pagina lo tiene in memoria (duel/engine-client.js).
+    worker: { format: standalone ? "iife" : "es", rollupOptions: single, plugins: () => [noJspiCore] },
     build: {
       target: "es2022",
       chunkSizeWarningLimit: standalone ? 100000 : 2000,

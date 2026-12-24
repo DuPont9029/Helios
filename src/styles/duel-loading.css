@@ -1,0 +1,93 @@
+/* Schermata di caricamento del duello (ui/duel/loading.js), da Google Stitch: progetto "YGO Web". */
+.duel-loading {
+  position: absolute; inset: 0; z-index: 95; display: flex; flex-direction: column; align-items: center; justify-content: safe center; gap: 32px;
+  padding: 24px 20px; overflow: auto;
+  /* stesse scie rosse e blu dello sfondo dell'app (main.css), qui su fondo pieno: copre il campo */
+  background:
+    repeating-linear-gradient(0deg, rgba(255, 255, 255, 0.018) 0 1px, transparent 1px 4px),
+    linear-gradient(90deg, transparent 0%, var(--bg) 42%, var(--bg) 58%, transparent 100%),
+    repeating-linear-gradient(125deg, transparent 0 46px, rgba(217, 35, 56, 0.16) 46px 52px, transparent 52px 120px) left / 50% 100% no-repeat,
+    repeating-linear-gradient(125deg, transparent 0 70px, rgba(31, 107, 255, 0.16) 70px 75px, transparent 75px 150px) right / 50% 100% no-repeat,
+    radial-gradient(ellipse 50% 70% at 0% 50%, rgba(217, 35, 56, 0.3), transparent 70%),
+    radial-gradient(ellipse 50% 70% at 100% 50%, rgba(31, 107, 255, 0.3), transparent 70%),
+    var(--bg);
+}
+.duel-loading.closing { opacity: 0; pointer-events: none; transition: opacity 0.25s; }
+.duel-loading > * { flex-shrink: 0; }
+
+.dl-emblem { position: relative; width: 112px; height: 112px; display: grid; place-items: center; }
+.dl-emblem > i { grid-area: 1 / 1; }
+.dl-brackets {
+  --c: rgba(56, 198, 255, 0.6);
+  position: absolute; inset: 0;
+  background:
+    linear-gradient(var(--c) 0 0) 0 0 / 11px 1px, linear-gradient(var(--c) 0 0) 0 0 / 1px 11px,
+    linear-gradient(var(--c) 0 0) 100% 0 / 11px 1px, linear-gradient(var(--c) 0 0) 100% 0 / 1px 11px,
+    linear-gradient(var(--c) 0 0) 0 100% / 11px 1px, linear-gradient(var(--c) 0 0) 0 100% / 1px 11px,
+    linear-gradient(var(--c) 0 0) 100% 100% / 11px 1px, linear-gradient(var(--c) 0 0) 100% 100% / 1px 11px;
+  background-repeat: no-repeat;
+}
+.dl-outer { width: 68px; height: 68px; border: 1px solid rgba(56, 198, 255, 0.7); animation: dl-spin 14s linear infinite; }
+.dl-mid { width: 46px; height: 46px; border: 1px dashed rgba(154, 226, 255, 0.6); animation: dl-spin 9s linear infinite reverse; }
+.dl-core { width: 20px; height: 20px; background: var(--accent); transform: rotate(45deg); box-shadow: 0 0 14px rgba(56, 198, 255, 0.75), 0 0 28px rgba(56, 198, 255, 0.35); animation: dl-core 2.2s ease-in-out infinite; }
+@keyframes dl-spin { from { transform: rotate(45deg); } to { transform: rotate(405deg); } }
+@keyframes dl-core { 50% { transform: rotate(45deg) scale(1.14); } }
+
+.dl-match { width: min(680px, 100%); display: flex; align-items: center; gap: 20px; }
+.dl-player { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; font: 700 22px/1.3 var(--display); letter-spacing: 0.08em; text-transform: uppercase; }
+.dl-player > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dl-player::after { content: ""; width: min(180px, 100%); height: 2px; }
+.dl-player.left { align-items: flex-end; }
+.dl-player.left::after { background: linear-gradient(to left, var(--red), transparent); }
+.dl-player.right { align-items: flex-start; }
+.dl-player.right::after { background: linear-gradient(to right, var(--blue), transparent); }
+.dl-vs { font: 700 12px/1 var(--mono); letter-spacing: 0.2em; padding: 7px 6px 7px 9px; color: var(--accent); border: 1px solid rgba(56, 198, 255, 0.3); background: rgba(56, 198, 255, 0.06); }
+
+/* bordo sottile che segue gli angoli smussati: riquadro chiaro con dentro quello scuro */
+.dl-panel, .dl-panel-in { clip-path: polygon(0 0, calc(100% - var(--cut)) 0, 100% var(--cut), 100% 100%, var(--cut) 100%, 0 calc(100% - var(--cut))); }
+.dl-panel { width: min(580px, 100%); padding: 1px; background: rgba(255, 255, 255, 0.2); }
+.dl-panel-in { display: flex; flex-direction: column; gap: 18px; padding: 22px 24px; background: #0c0d12; }
+.dl-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.dl-title { font: 600 13px/1.4 var(--mono); letter-spacing: 0.14em; text-transform: uppercase; }
+.dl-percent { font: 700 28px/1 var(--mono); color: var(--accent); text-shadow: 0 0 16px rgba(56, 198, 255, 0.4); }
+/* niente transizioni sui segmenti: mentre si carica la pagina è occupata e resterebbero indietro */
+.dl-bar { display: grid; grid-template-columns: repeat(24, 1fr); gap: 4px; height: 16px; padding: 2px 5px; border: 1px solid rgba(255, 255, 255, 0.08); background: rgba(255, 255, 255, 0.03); }
+.dl-bar > i { background: rgba(255, 255, 255, 0.07); transform: skewX(-18deg); }
+.dl-bar > i.on { background: var(--accent); box-shadow: 0 0 8px rgba(56, 198, 255, 0.5); }
+.dl-bar > i.head { background: var(--accent-soft); animation: blink 1.2s infinite; }
+.dl-steps { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px 14px; }
+.dl-step { display: flex; align-items: center; gap: 8px; font: 500 11px/1.3 var(--mono); letter-spacing: 0.06em; text-transform: uppercase; white-space: nowrap; color: var(--muted); }
+.dl-step > i { width: 7px; height: 7px; transform: rotate(45deg); border: 1px solid currentColor; }
+.dl-step.done { color: var(--text); }
+.dl-step.done > i { border-color: var(--accent); background: var(--accent); }
+.dl-step.active { color: var(--accent-soft); }
+.dl-step.active > i { background: currentColor; animation: blink 1s infinite; }
+.dl-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; }
+.dl-actions .dl-leave { border-color: var(--line); }
+
+.duel-loading.failed .dl-emblem > i { animation: none; }
+.duel-loading.failed .dl-core { background: var(--danger); box-shadow: 0 0 16px rgba(255, 59, 78, 0.6); }
+.duel-loading.failed .dl-title { color: #ff9aa8; }
+.dl-error { margin: 0; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+
+@media (max-width: 520px) {
+  .duel-loading { gap: 24px; }
+  .dl-match { gap: 12px; }
+  .dl-player { font-size: 16px; }
+  .dl-panel-in { padding: 18px 16px; gap: 14px; }
+  .dl-bar { gap: 3px; }
+  .dl-steps { display: grid; grid-template-columns: repeat(2, 1fr); }
+}
+/* telefono in orizzontale: poca altezza */
+@media (max-height: 480px) {
+  .duel-loading { gap: 12px; padding: 10px 20px; }
+  .dl-emblem { width: 64px; height: 64px; }
+  .dl-outer { width: 38px; height: 38px; }
+  .dl-mid { width: 26px; height: 26px; }
+  .dl-core { width: 11px; height: 11px; }
+  .dl-panel-in { padding: 12px 18px; gap: 10px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .duel-loading i { animation: none !important; }
+  .dl-outer, .dl-mid { transform: rotate(45deg); }
+}

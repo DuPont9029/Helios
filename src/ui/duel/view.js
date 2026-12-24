@@ -7,6 +7,7 @@ import { createDetailPanel } from "../detail.js";
 import { Board, key } from "./board.js";
 import { Prompter } from "./prompts.js";
 import { ChainContext } from "./chain-context.js";
+import { DuelLoading } from "./loading.js";
 import { seriesLabel } from "../../duel/series.js";
 import { describe, cardList } from "./describe.js";
 import { cardName, descString, getCard, victoryString } from "../../data/db.js";
@@ -36,7 +37,8 @@ export class DuelView {
    * @param opts { me, names, reveal, onSurrender, onChat (null = chat disattivata), onLeave,
    *   moais: [aspetto del Moai del giocatore 0, del giocatore 1] (null = predefinito), onMoai() quando il mio spara,
    *   sideTab: { id, label, el } scheda in più accanto a Log e Chat, aperta all'inizio (es. le note dello spettatore),
-   *   watch: modalità di chi guarda (replay, video del Trainer), vedi setWatch: "none" | "log" | "combo" }
+   *   watch: modalità di chi guarda (replay, video del Trainer), vedi setWatch: "none" | "log" | "combo",
+   *   replay: la schermata di caricamento ha anche il passo "Replay" }
    */
   constructor(opts) {
     this.opts = opts;
@@ -93,7 +95,9 @@ export class DuelView {
     this.releaseHandler = () => this.onPointerButtons({ buttons: 0 });
     for (const ev of ["pointerdown", "pointerup", "pointermove"]) document.addEventListener(ev, this.buttonsHandler, true);
     window.addEventListener("blur", this.releaseHandler);
-    this.mountField3d();
+    // Copre il campo finché chi usa la vista non chiama loading.finish() (o fail).
+    this.loading = new DuelLoading({ names: [this.names[this.me], this.names[1 - this.me]], replay: !!opts.replay, field: this.mountField3d(), onLeave: () => opts.onLeave?.() });
+    this.el.append(this.loading.el);
   }
 
   /** Campo 3D (Settings → 3D field) sotto la griglia delle zone; senza, resta il campo disegnato in CSS. */
@@ -1367,6 +1371,7 @@ export class DuelView {
   }
 
   showResult({ winner, reason, text, sub: extra }) {
+    this.loading.close(); // duello finito prima di cominciare (es. collegamento perso durante il caricamento)
     const won = winner === this.me;
     const draw = winner === 2 || winner == null;
     const title = text ?? (draw ? "DRAW" : won ? "VICTORY" : "DEFEAT");

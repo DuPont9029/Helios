@@ -1,5 +1,6 @@
 import "./styles/main.css";
 import "./styles/duel.css";
+import "./styles/duel-loading.css";
 import "./styles/field-crypt.css";
 import "./styles/field-3d.css";
 import "./styles/draft.css";
@@ -25,6 +26,7 @@ import { startSocial, onInvite, onInviteCancel, onFriendRequest, replyInvite, st
 import { showComboTrainer } from "./ui/combos.js";
 import { showReplays } from "./ui/replay.js";
 import { listReplays } from "./data/replays.js";
+import { preloadEngine } from "./duel/engine-client.js";
 import { showCardAccess } from "./ui/card-tools/access.js";
 import { showSuperPoly } from "./ui/card-tools/super-poly.js";
 import { showRestrictions } from "./ui/card-tools/restrictions.js";
@@ -403,6 +405,7 @@ async function boot() {
         if (parts.length) toast(`${parts.join(", ")} restored from your profile`, { kind: "ok" });
       })
       .catch(() => {});
+    preloadEngine(); // il motore del duello, senza aspettare
     seedBookmarks();
     // Banlist aggiornate da ProjectIgnis/LFLists (senza aspettare: si gioca subito con quelle che ci sono);
     // le carte proibite escono dai preferiti.

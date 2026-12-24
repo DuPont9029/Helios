@@ -134,20 +134,23 @@ export class ReviewSession {
     this.view.startLP = this.rp.duel.lp;
     container.append(this.view.el);
     this.engine = new EngineClient();
+    const { loading } = this.view;
+    this.engine.onProgress = (step, value) => loading.set(step, value);
     try {
-      this.view.setStatus("Starting engine...");
       await this.engine.call("init", { dataUrl: DATA_URL, archive: STANDALONE ? (await loadArchive()).bytes : null });
       if (this.closed) return;
-      this.view.setStatus("Loading card scripts...");
       await this.engine.call("start", this.rp.duel);
-      this.view.setStatus("");
+      await loading.finish();
+      if (this.closed) return;
       this.view.lp = [this.rp.duel.lp, this.rp.duel.lp];
       if (this.startNote?.line) return this.watchLine(this.startNote);
       const a = this.actions.find((x) => x.seq === this.startAt);
       if (a) this.playAction(a);
       else this.run((t) => this.goTo(this.startAt, t));
     } catch (e) {
+      if (this.closed) return;
       console.error(e);
+      loading.fail(e.message.split("\n")[0]);
       this.view.setStatus(`Error: ${e.message}`);
     }
   }

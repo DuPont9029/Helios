@@ -162,7 +162,8 @@ class WatchSession {
     if (this.waitEl?.isConnected) {
       this.waitText.textContent = e.message;
       this.waitEl.querySelector(".spinner")?.remove();
-    } else toast(`Spectator: ${e.message}`, { kind: "error", ms: 7000 });
+    } else if (this.view && !this.view.loading.closed) this.view.loading.fail(e.message.split("\n")[0]);
+    else toast(`Spectator: ${e.message}`, { kind: "error", ms: 7000 });
   }
 
   async begin(cfg) {
@@ -187,12 +188,13 @@ class WatchSession {
     this.waitEl.remove();
     this.container.append(this.view.el);
     this.engine = new EngineClient();
-    this.view.setStatus("Starting engine...");
+    const { loading } = this.view;
+    this.engine.onProgress = (step, value) => loading.set(step, value);
     await this.engine.call("init", { dataUrl: DATA_URL, archive: STANDALONE ? (await loadArchive()).bytes : null });
     if (this.closed) return;
-    this.view.setStatus("Loading card scripts...");
     const res = await this.engine.call("start", cfg.duel);
-    this.view.setStatus("");
+    await loading.finish();
+    if (this.closed) return;
     this.view.lp = [cfg.duel.lp, cfg.duel.lp];
     await this.loop(res);
   }
