@@ -178,6 +178,7 @@ export class ReplayPlayer {
       onLeave: () => this.leave(),
       // Sul telefono il registro coprirebbe il campo: si parte con il solo campo (il registro si apre dal menu).
       watch: settings.replayLeft === "none" || isMobile() ? "none" : "log",
+      replay: true,
     });
     this.view.el.classList.add("spectating", "replaying");
     this.view.floatBar.classList.add("spectating");
@@ -185,15 +186,16 @@ export class ReplayPlayer {
     this.view.main.append(this.controls());
     container.append(this.view.el);
     this.engine = new EngineClient();
+    const { loading } = this.view;
+    this.engine.onProgress = (step, value) => loading.set(step, value);
     try {
-      this.view.setStatus("Starting engine...");
       await this.engine.call("init", { dataUrl: DATA_URL, archive: STANDALONE ? (await loadArchive()).bytes : null });
       if (this.closed) return;
-      this.view.setStatus("Loading card scripts...");
       await this.scan();
       if (this.closed) return;
+      await loading.finish();
+      if (this.closed) return;
       this.ready = true;
-      this.view.setStatus("");
       this.view.lp = [rp.duel.lp, rp.duel.lp];
       if (this.video) return this.record();
       // Si parte dall'inizio, già in riproduzione.
@@ -204,7 +206,7 @@ export class ReplayPlayer {
     } catch (e) {
       if (this.closed) return;
       console.error(e);
-      this.view.setStatus(`Error: ${e.message}`);
+      loading.fail(e.message.split("\n")[0]);
       this.video?.stop();
       this.video = null;
     }
@@ -217,6 +219,7 @@ export class ReplayPlayer {
   async scan() {
     const stats = new StatsRecorder(this.rp.me, { maxActions: Infinity });
     let res = await this.engine.call("start", this.rp.duel);
+    this.view.loading.set("scripts", 1);
     this.msgs = [res.messages];
     stats.messages(res.messages, 0, res.snapshot);
     for (let i = 0; i < this.track.length; i++) {
@@ -231,7 +234,7 @@ export class ReplayPlayer {
       res = await this.engine.call("respond", { response: this.track[i] });
       this.msgs.push(res.messages);
       stats.messages(res.messages, i + 1, res.snapshot);
-      if (i % 40 === 0) this.view.setStatus(`Preparing the replay... ${Math.round((i / this.track.length) * 100)}%`);
+      if (i % 10 === 0) this.view.loading.set("replay", i / this.track.length);
     }
     this.actions = stats.actions.map(({ seq, p, turn, phase, text }) => ({ seq, p, turn, phase, text }));
     this.msgs.forEach((list, i) => list.forEach((m) => m.type === MSG.NEW_TURN && this.turnStarts.push(i)));

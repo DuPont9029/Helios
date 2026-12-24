@@ -16,15 +16,33 @@ const scripts = new Map();
 let failedScript = null; // script che il server ha ma che non si è riusciti a scaricare
 const logs = [];
 
+/** Avanzamento dell'avvio per la schermata di caricamento (ui/duel/loading.js). */
+const progress = (step, value) => self.postMessage({ progress: { step, value } });
+
+/** Carte dal server; un errore passeggero (rete, server occupato) si ritenta. */
+async function fetchCards() {
+  for (let i = 0; ; i++) {
+    try {
+      const res = await fetch(dataUrl + "cards.json", i ? { cache: "reload" } : {});
+      if (res.ok) return await res.json();
+    } catch {
+      /* rete assente o risposta tagliata */
+    }
+    if (i === RETRY_MS.length) throw new Error("Unable to download the card data: check your connection");
+    await new Promise((r) => setTimeout(r, RETRY_MS[i]));
+  }
+}
+
 async function init(url, archive) {
   dataUrl = url;
   pack = archive ? { bytes: archive, index: archiveIndex(archive) } : null;
   const [core, rows] = await Promise.all([
-    createCore({ sync: true }),
-    pack ? JSON.parse(archiveText(pack, "cards.json")) : fetch(dataUrl + "cards.json").then((r) => r.json()),
+    createCore({ sync: true }).then((c) => (progress("engine", 1), c)),
+    pack ? JSON.parse(archiveText(pack, "cards.json")) : fetchCards(),
   ]);
   lib = core;
   cards = new Map(rows.map((r) => [r[0], parseCard(r)]));
+  progress("cards", 1);
 }
 
 function scriptUrl(name) {
@@ -97,6 +115,7 @@ async function prefetch(names) {
   if (pack) return; // un solo file: gli script si leggono dall'archivio quando servono
   const todo = [...new Set(names)].filter((n) => !scripts.has(n));
   let i = 0;
+  let done = 0;
   const worker = async () => {
     while (i < todo.length) {
       const name = todo[i++];
@@ -107,6 +126,8 @@ async function prefetch(names) {
         scripts.set(name, isLua(res.status, text) ? text : null);
       } catch {
         /* verrà ritentato in modo sincrono */
+      } finally {
+        progress("scripts", ++done / todo.length);
       }
     }
   };

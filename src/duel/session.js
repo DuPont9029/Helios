@@ -518,27 +518,31 @@ export class DuelSession {
     if (this.broadcast) statusChanged();
     // Il collegamento può essersi chiuso durante l'accordo (es. rivincita abbandonata).
     if (this.mux?.closed) return this.finish({ winner: null, text: "Connection lost", rematch: false });
-    this.view.setStatus("Starting engine...");
+    const { loading } = this.view;
+    this.engine.onProgress = (step, value) => loading.set(step, value);
     try {
       // Un solo file: il worker riceve una copia dell'archivio dei dati (carte e script Lua).
       await this.engine.call("init", { dataUrl: DATA_URL, archive: STANDALONE ? (await loadArchive()).bytes : null });
-      this.view.setStatus("Loading card scripts...");
+      // Con l'arbitro il motore non è qui e non manda l'avanzamento.
+      loading.set("engine", 1);
+      loading.set("cards", 1);
       let res = await this.engine.call("start", this.cfg.duel);
-      this.view.setStatus("");
       this.view.lp = [this.cfg.duel.lp, this.cfg.duel.lp];
       if (this.cfg.prefix?.length) res = await this.fastForward(this.cfg.prefix);
+      await loading.finish();
       await this.loop(res);
     } catch (err) {
       if (this.over) return;
       console.error(err);
       const reason = String(err.message).split("\n")[0].replace(/^(\w*Error: )+/, "");
-      toast("Engine error: " + reason, { kind: "error", ms: 8000 });
+      if (loading.closed || this.mux) toast("Engine error: " + reason, { kind: "error", ms: 8000 });
       // Online il duello non può restare fermo: l'avversario aspetterebbe una mossa che non arriva.
       if (this.mux && !this.cfg.arbiter) {
         this.runDeferred(); // se era già uscito, vale quello
         if (!this.over) this.engineFailed(reason);
         return;
       }
+      loading.fail(reason);
       this.view.setStatus("Error: " + reason);
     }
   }
