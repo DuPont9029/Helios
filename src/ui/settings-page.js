@@ -1,3 +1,4 @@
+import { applyLite } from "./lite.js";
 import { h, clear, icon, pickFile } from "./dom.js";
 import { makeSleeve, validSleeve } from "../data/sleeve.js";
 import { makePendulumIcons, pendulumIcons, mirrorFor } from "../data/pendulum.js";
@@ -918,7 +919,7 @@ function field3dPicker() {
     onPick: (v) => { url.value = settings.fieldsUrl = v; refresh(); },
   });
   const fx = h("label.check", h("input", { type: "checkbox", checked: settings.field3dFx, onchange: (e) => { settings.field3dFx = e.target.checked; preview(); } }), "Particles and glow");
-  const graphics = h("select.select", { onchange: () => { settings.graphics = graphics.value; preview(); } }, ...Object.entries(QUALITY).map(([value, label]) => h("option", { value }, label)));
+  const graphics = h("select.select", { onchange: () => { settings.graphics = graphics.value; applyLite(); preview(); } }, ...Object.entries(QUALITY).map(([value, label]) => h("option", { value }, label)));
   graphics.value = Object.hasOwn(QUALITY, settings.graphics) ? settings.graphics : "auto";
   const tilt = h("label.check", h("input", { type: "checkbox", checked: settings.field3dTilt, onchange: (e) => (settings.field3dTilt = e.target.checked) }), "Tilted view in the Duel (like Master Duel) instead of from above");
   refresh();
@@ -986,6 +987,7 @@ export function showSettings(app) {
           field("Animation speed", h("input", { type: "range", min: 0, max: 2, step: 0.25, value: settings.animSpeed, oninput: (e) => (settings.animSpeed = +e.target.value) }), "0 = off"),
           check("autoPlace", "Auto-pick the zone when summoning/setting"),
           check("fieldSelect", "Pick materials, targets and costs by clicking the cards on the field"),
+          check("rarities", "Card rarities and challenges: win Duels to unlock foils for your cards (your opponent sees them too)"),
           sleevePicker()
         ),
         h("section.card-box", h("h3", "Field"), field3dPicker(), moaiPicker(), pendulumPicker()),
@@ -1024,7 +1026,7 @@ export function showSettings(app) {
           h("h3", "Data"),
           h("p.muted", `Cards: ${db.cards.size} · Banlists: ${db.banlists.length} · Data version: ${db.manifest?.version}`),
           h("p.muted.small", `Built ${new Date(db.manifest?.built).toLocaleString("en-US")} from ProjectIgnis (CardScripts, BabelCDB, LFLists). Update with "npm run data".`),
-          h("button.btn.danger", { onclick: async () => { if (await confirmModal("Reset Settings?", "Every setting goes back to its default. Your Decks, bookmarks, saved presets, profile and custom images are not affected.", "Reset", "Cancel", { danger: true })) { resetSettings(); toast("Settings reset"); showSettings(app); } } }, "Reset Settings")
+          h("button.btn.danger", { onclick: async () => { if (await confirmModal("Reset Settings?", "Every setting goes back to its default. Your Decks, bookmarks, saved presets, profile and custom images are not affected.", "Reset", "Cancel", { danger: true })) { resetSettings(); applyLite(); toast("Settings reset"); showSettings(app); } } }, "Reset Settings")
         )
       )
     )

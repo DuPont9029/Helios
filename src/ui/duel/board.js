@@ -2,9 +2,11 @@
 // Il giocatore locale sta in basso, l'avversario in alto (zone specchiate).
 import { h, clear, rect } from "../dom.js";
 import { cardFace } from "../card.js";
+import { applyRarity } from "../rarity.js";
 import { getCard, counterName } from "../../data/db.js";
 import { pendulumIcons, validPendulumIcons, mirrorFor } from "../../data/pendulum.js";
 import { LOC, POS, STATUS_DISABLED, TYPE } from "../../core/constants.js";
+import { artBase } from "../../deck/deck.js";
 
 export const key = (p, loc, seq) => `${p}:${loc}:${seq}`;
 
@@ -30,7 +32,8 @@ const counterColor = (type) => `hsl(${Math.round(((type & 0xfff) * 137.508) % 36
 
 export class Board {
   /**
-   * @param opts { me, reveal (mostra tutto: modalità solo), onHover(code, info), onPile(player, loc) }
+   * @param opts { me, reveal (mostra tutto: modalità solo), onHover(code, info), onPile(player, loc),
+   *   rarities: [rarità del giocatore 0, del giocatore 1] ({ codice base: rarità }, data/challenges.js) }
    */
   constructor(opts) {
     this.opts = opts;
@@ -60,6 +63,24 @@ export class Board {
   gems(p) {
     if (this.opts.pendulums) return validPendulumIcons(this.opts.pendulums[p]);
     return p === this.me ? pendulumIcons() : null;
+  }
+
+  /**
+   * Rarità sbloccata da chi possiede la carta. Senza proprietario solo la mia: mostrare quella dell'avversario direbbe
+   * che la carta è nel suo mazzo prima che la giochi.
+   */
+  rarityOf(code, owner = null) {
+    const r = this.opts.rarities;
+    if (!r || !code) return null;
+    const c = artBase(code);
+    return r[owner ?? this.me]?.[c] ?? null;
+  }
+
+  /** Chi possiede la carta { controller, location, sequence }: sul campo può non essere chi la controlla. */
+  ownerOf(c) {
+    const ps = this.snapshot?.players[c.controller];
+    const zone = c.location === LOC.MZONE ? ps?.mzone : c.location === LOC.SZONE ? ps?.szone : null;
+    return zone?.[c.sequence]?.owner ?? c.controller ?? null;
   }
 
   /** Tag della board finale: etichette sopra le carte con quel codice (una per tag). */
@@ -199,6 +220,7 @@ export class Board {
     const visible = this.canSee(p, loc, info);
     const el = cardFace(visible ? info.code : 0, { faceDown: !visible });
     el.dataset.owner = p; // per lo sleeve del giocatore
+    if (visible) applyRarity(el, this.rarityOf(info.code, info.owner ?? p)); // una carta rubata tiene la rarità di chi la possiede
     if (this.side(p) === 1) el.classList.add("theirs"); // carte dell'avversario: girate verso di lui
     if (isFaceDown(info.position)) el.classList.add("facedown");
     if (isDefense(info.position) && loc === LOC.MZONE) el.classList.add("defense");
@@ -260,6 +282,7 @@ export class Board {
       const visible = top && this.canSee(p, loc, top);
       const el = cardFace(visible ? top.code : 0, { faceDown: !visible });
       el.dataset.owner = p;
+      if (visible) applyRarity(el, this.rarityOf(top.code, p));
       if (this.side(p) === 1) el.classList.add("theirs");
       el.classList.add("pile-top");
       // Carta bandita coperta che il giocatore vede (è sua): si segna, l'avversario vede solo il dorso.
@@ -281,6 +304,7 @@ export class Board {
       const visible = info && this.canSee(p, LOC.HAND, info, i);
       const c = cardFace(visible ? info.code : 0, { faceDown: !visible });
       c.dataset.owner = p;
+      if (visible) applyRarity(c, this.rarityOf(info.code, info.owner ?? p));
       c.style.setProperty("--i", i);
       if (info?.isPublic && p === this.me) c.classList.add("revealed");
       c.dataset.key = key(p, LOC.HAND, i);

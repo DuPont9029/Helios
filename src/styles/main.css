@@ -164,6 +164,9 @@ input[type="range"] { accent-color: var(--accent); }
 .logo { display: inline-flex; align-items: baseline; gap: 0; font: 700 26px var(--display); letter-spacing: 0.04em; color: #fff; text-transform: uppercase; }
 .logo b { color: var(--accent); font-weight: 700; }
 .logo.big { font-size: 64px; justify-content: center; }
+/* cappello di Babbo Natale appoggiato sulla H (main.js, holidays) */
+.logo .santa { position: relative; }
+.logo .santa::before { content: ""; position: absolute; left: -0.24em; top: -0.17em; width: 0.8em; height: 0.63em; transform: rotate(-14deg); background: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 48 38%22%3E%3Cpath d=%22M9 29C11 15 19 5 30 4c7 0 11 6 12 14l-5 1c-1-4-3-6-5-6 4 4 6 9 7 16z%22 fill=%22%23d9202f%22/%3E%3Cpath d=%22M30 4c7 0 11 6 12 14l-5 1c-1-4-3-6-5-6-1-4-2-7-2-9z%22 fill=%22%23a81322%22/%3E%3Crect x=%225%22 y=%2227%22 width=%2238%22 height=%229%22 rx=%224.5%22 fill=%22%23fff%22/%3E%3Cpath d=%22M8 34h32%22 stroke=%22%23cfd8e6%22 stroke-width=%222%22 stroke-linecap=%22round%22/%3E%3Ccircle cx=%2240%22 cy=%2220%22 r=%225%22 fill=%22%23fff%22/%3E%3C/svg%3E") center / contain no-repeat; pointer-events: none; }
 .logo-mark { margin-right: 12px; color: var(--accent); text-shadow: 0 0 18px rgba(56, 198, 255, 0.6); }
 
 /* ------------------------------------------------------------------ home (stile MDPro3) */
@@ -192,6 +195,7 @@ input[type="range"] { accent-color: var(--accent); }
 .hp-friends:hover { color: var(--text); }
 .hp-ring { --tc: #8b93a7; --pct: 0%; width: 64px; height: 64px; border-radius: 50%; padding: 3px; display: grid; place-items: center; flex: none;
   background: conic-gradient(var(--tc) 0 var(--pct), rgba(255, 255, 255, 0.14) var(--pct) 100%); box-shadow: 0 0 18px color-mix(in srgb, var(--tc) 35%, transparent); }
+.hp-challenges { flex: none; }
 .hp-photo { padding: 0; border: 0; background: none; cursor: pointer; display: block; border-radius: 50%; }
 .hp-photo .avatar { display: grid; place-items: center; object-fit: cover; border-radius: 50%; border: 3px solid var(--bg); }
 .btn.round { width: 44px; height: 44px; padding: 0; border-radius: 50%; clip-path: none; display: grid; place-items: center; font-size: 22px; border: 2px solid var(--line-strong); background: rgba(0, 0, 0, 0.5); color: var(--accent); }
@@ -767,3 +771,7 @@ html:has(.home) body::before, html:has(.boot) body::before {
 .detail-copy:hover { color: var(--accent); border-color: var(--accent); }
 .detail-copy .icon { font-size: 13px; }
 .detail-name, .detail-desc { user-select: text; -webkit-user-select: text; }
+
+/* Dispositivi lenti (ui/lite.js): niente sfocature né animazioni di sfondo */
+html.lite * { backdrop-filter: none !important; }
+html.lite .emblem i { animation: none; }

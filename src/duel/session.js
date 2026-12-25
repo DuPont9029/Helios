@@ -22,6 +22,8 @@ import { StatsRecorder } from "./duel-stats.js";
 import { COACHING } from "../data/features.js";
 import { saveReplay } from "../data/replays.js";
 import { customCardsForSending } from "../data/custom-cards.js";
+import { UsageRecorder, recordDuel } from "../data/challenges.js";
+import { progressPanel } from "../ui/rarity.js";
 
 const WIN_MATCH = 0x20; // motivo di vittoria "Match Victory"
 
@@ -90,6 +92,8 @@ export class DuelSession {
    *   sleeves: [immagine del giocatore 0, del giocatore 1] (data URL o null),
    *   pendulums: [gemme Pendulum del giocatore 0, del giocatore 1] ({ red, blue, side } o null = gemme predefinite),
    *   moais: [aspetto del Moai del giocatore 0, del giocatore 1] (src/data/moai.js; null = predefinito),
+   *   rarities: [rarità delle carte del giocatore 0, del giocatore 1] (data/challenges.js; null = nessuna),
+   *   challenge: { deck, points }: il duello conta per le sfide di quel mazzo (punti se vinto), null = non conta,
    *   mux: LinkMux (solo P2P),
    *   surrenderAck: true = il client dell'avversario conferma le rese (vedi surrender),
    *   practice: true = giocata di prova (dal report del coaching): niente spettatori né report,
@@ -135,6 +139,7 @@ export class DuelSession {
       separatePz: (BigInt(cfg.duel.flags ?? 0) & DUEL.SEPARATE_PZONE) !== 0n,
       onChat: p2p ? (text) => this.send({ t: "chat", text }) : null,
       moais: cfg.moais ?? null,
+      rarities: cfg.rarities ?? null,
       onMoai: p2p ? () => this.send({ t: "moai" }) : null,
       onSurrender: () => this.surrender(),
       onLeave: () => this.leave(),
@@ -159,8 +164,25 @@ export class DuelSession {
     // giocatore lo permette (Settings → Profile → Friends).
     const watchable = !this.trainer && !cfg.practice && !cfg.reveal && !cfg.arbiter && cfg.controllers.some((c) => c === "ai" || c === "remote") && settings.allowSpectators !== false;
     if (watchable) this.startBroadcast(p2p ? "Constructed" : "Vs CPU");
+    this.usage = cfg.challenge ? new UsageRecorder(cfg.me) : null;
     // Statistiche per il report (e passi della giocata di prova).
     if ((this.broadcast && COACHING) || cfg.practice) this.stats = new StatsRecorder(cfg.me, { base: cfg.prefix?.length ?? 0, onChange: cfg.onStats });
+  }
+
+  // ---------------------------------------------------------------- sfide
+
+  /** Duello finito: conta per le sfide del mazzo. Restituisce il riquadro con le carte avanzate, o null. */
+  scoreChallenge(winner) {
+    // Senza un vincitore (pareggio, collegamento perso, errore) il duello non conta.
+    if (!this.usage || this.voided || (winner !== 0 && winner !== 1)) return null;
+    const { deck, points } = this.cfg.challenge;
+    try {
+      const progress = recordDuel(deck, this.usage.codes(), { won: winner === this.cfg.me, points });
+      return progress && progressPanel(progress);
+    } catch (e) {
+      console.warn("Challenges:", e); // la schermata del risultato compare comunque
+      return null;
+    }
   }
 
   // ---------------------------------------------------------------- spettatori
@@ -569,6 +591,7 @@ export class DuelSession {
       if (this.cfg.arbiter && res.clock && this.clock) for (const q of [0, 1]) this.clock.sync(q, res.clock.left[q], res.clock.bonus?.[q]);
       await this.view.playMessages(res.messages);
       this.stats?.messages(res.messages, this.history.length, res.snapshot);
+      this.usage?.messages(res.messages, this.history.length);
       this.trainer?.onMessages(res.messages);
       if (this.over) return;
       // Combo Trainer: "Back" premuto mentre il duello non aspettava il giocatore (animazioni, avversario).
@@ -771,6 +794,7 @@ export class DuelSession {
     this.history.length = mark.histLen;
     this.seq = mark.seq;
     this.stats?.rewind(mark.histLen);
+    this.usage?.rewind(mark.histLen);
     this.view.logRewind(mark.logMark);
     if (mark.trainer) this.trainer?.restore?.(mark.trainer);
     this.view.pendulumSummon = false;
@@ -816,7 +840,7 @@ export class DuelSession {
         sub = `${outcome === "me" ? "You win this Duel" : outcome === "opp" ? "Your opponent wins this Duel" : `Draw: it does not count, Game ${series.game} is replayed`} · ${score}`;
       }
     }
-    this.view.showResult({ winner, reason, text, sub });
+    this.view.showResult({ winner, reason, text, sub, panel: this.scoreChallenge(winner) });
     this.keepReplay(winner, why);
     // Report del coaching: si legge a partita finita (al meglio di N: dopo l'ultimo duello, o uscendo).
     this.endBroadcast({ winner, reason, why, over: !series || series.over || !rematch });
@@ -1027,6 +1051,7 @@ export class DuelSession {
       : this.cfg.arbiter ? "You will lose the whole Match." : this.cfg.ranked ? "You will lose the current Duel (ranked: it counts as a loss)." : "You will lose the current Duel.";
     if (!this.over && !this.cfg.practice && !(await confirmModal("Leave the Duel?", warning, "Leave", "Stay", { top: true, danger: matchLoss }))) return;
     if (matchLoss && this.cfg.match?.bestOf > 1) recordGame(this.cfg.match, "opp", true);
+    if (!this.over && this.history.length) this.scoreChallenge(1 - this.cfg.me); // chi esce ha perso: contano le carte usate
     if (!this.over) this.cfg.ranked?.resign(); // classificata: chi esce perde
     if (!this.over) this.endBroadcast({ winner: 1 - this.cfg.me, why: "You left the Duel", over: true });
     if (!this.over) this.keepReplay(1 - this.cfg.me, "You left the Duel");

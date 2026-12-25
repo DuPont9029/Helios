@@ -52,6 +52,7 @@ const DEFAULTS = {
   field3d: "helios", // campo 3D del duello: "" (campo 2D), "random" o l'id di un campo ("helios", "helios-sole" o es. "Mat_001")
   field3dFx: true, // campo 3D: particelle e bagliore
   graphics: "auto", // qualità grafica del duello: "auto" (si adatta al dispositivo), "high", "balanced" o "low" (field3d/quality.js)
+  rarities: false, // rarità delle proprie carte e sfide dei mazzi (data/challenges.js); quelle degli avversari si vedono comunque
   field3dTilt: false, // campo 3D: nel duello inclinato come in Master Duel (altrimenti visto dall'alto)
   pendulumIcon: null, // figura per le gemme delle zone Pendulum (data URL PNG con trasparenza)
   moai: null, // aspetto del proprio Moai sul campo 3D: { stone, eyes, flame, shape, drawing } (src/data/moai.js)

@@ -1,0 +1,202 @@
+/* Rarità delle carte sbloccate con le sfide (ui/rarity.js): foil in CSS sopra l'immagine, dentro la carta. Il riflesso
+   si muove solo con transform; ::before e ::after della carta restano liberi per le selezioni (duel.css). */
+.card.rarity { isolation: isolate; }
+/* niente z-index, filter o opacity su .foil: isolerebbero i colori, che devono fondersi con l'immagine sotto */
+.foil { position: absolute; inset: 0; overflow: hidden; border-radius: inherit; pointer-events: none; }
+.foil i { position: absolute; display: block; }
+/* Nome: dentro c'è l'immagine della carta (rarity.js). Il filtro lascia lettere bianche su nero, i colori le tingono
+   (::after, multiply) e con screen il nero sparisce. Nomi bianchi: al contrario, lettere nere su bianco, poi multiply. */
+.foil .f-name, .foil .f-shade { left: 6%; right: 18%; top: 4%; height: 8%; overflow: hidden; isolation: isolate; mix-blend-mode: screen; }
+.foil .f-name img, .foil .f-shade img { position: absolute; width: 131.58%; height: 1250%; left: -7.89%; top: -50%; max-width: none; filter: grayscale(1) invert(1) brightness(0.72) contrast(5); }
+.foil .f-name::after { content: ""; position: absolute; inset: 0; background: var(--name); mix-blend-mode: multiply; }
+.foil .f-name.light { mix-blend-mode: multiply; }
+.foil .f-name.light img { filter: grayscale(1) invert(1) brightness(1.1) contrast(5); }
+.foil .f-name.light::after { background: var(--name-light, var(--name)); mix-blend-mode: lighten; }
+/* bordo scuro sotto le lettere chiare, come l'ombra della stampa in foil */
+.foil .f-shade { mix-blend-mode: multiply; transform: translate(0.35%, 5%); }
+.foil .f-shade img { filter: grayscale(1) brightness(1.7) contrast(4); }
+.foil img[hidden] { display: none; }
+.foil .f-name:has(img[hidden]), .foil .f-shade:has(img[hidden]) { display: none; }
+.foil .f-art { left: 11.5%; right: 11.5%; top: 18%; height: 52.5%; mix-blend-mode: color-dodge; opacity: 0; }
+.foil .f-all { inset: 0; mix-blend-mode: overlay; opacity: 0; } /* tutta la carta */
+.foil .f-box { inset: 0; } /* bordi dell'illustrazione (::before) e del testo (::after) */
+.f-box::before, .f-box::after { content: ""; position: absolute; box-sizing: border-box; border: max(1px, 0.14em) solid var(--rim); }
+.f-box::before { left: 10.5%; right: 10.5%; top: 17.3%; height: 53.9%; }
+.f-box::after { left: 6.5%; right: 6.5%; top: 74.5%; height: 20.5%; }
+/* Riflesso: solo sulla carta grande, su quella sotto il puntatore e su una rarità appena sbloccata. Un'animazione continua
+   su ogni carta raddoppiava il lavoro della GPU in duello: ferme, tutte queste fusioni si disegnano una volta sola. */
+:is(.rar-big, .card-peek, .rar-result-card.new, .splash-card) .foil::before, .card.rarity:hover > .foil::before { content: ""; position: absolute; inset: -30% -80%; mix-blend-mode: screen; background: linear-gradient(115deg, transparent 42%, var(--sheen, rgba(255, 255, 255, 0.5)) 50%, transparent 58%); transform: translateX(-60%); animation: foil-sweep 1.6s 0.15s ease-in-out both; }
+.foil::after { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 max(1px, 0.12em) var(--rim, transparent); }
+@keyframes foil-sweep { from { transform: translateX(-60%); } to { transform: translateX(60%); } }
+
+.r-rare .foil, .c-rare { --rim: #c9d3e2; --sheen: rgba(220, 232, 255, 0.35); }
+.r-super .foil, .c-super { --rim: #7fd4ff; --sheen: rgba(150, 225, 255, 0.45); }
+.r-starfoil .foil, .c-starfoil { --rim: #a9a4ff; --sheen: rgba(215, 210, 255, 0.45); }
+.r-parallel .foil, .c-parallel { --rim: #8df0c8; --sheen: rgba(190, 255, 230, 0.45); }
+.r-ultra .foil, .c-ultra { --rim: #ffcf4d; --sheen: rgba(255, 224, 130, 0.5); }
+.r-gold .foil, .c-gold { --rim: #e0a100; --sheen: rgba(255, 205, 80, 0.6); }
+.r-millennium .foil, .c-millennium { --rim: #d9b382; --sheen: rgba(255, 226, 180, 0.45); }
+.r-pharaoh .foil, .c-pharaoh { --rim: #4f8dff; --sheen: rgba(170, 200, 255, 0.5); }
+.r-secret .foil, .c-secret { --rim: #ff9df2; --sheen: rgba(255, 190, 250, 0.5); }
+.r-prismatic .foil, .c-prismatic { --rim: #d7a2ff; --sheen: rgba(228, 200, 255, 0.55); }
+.r-ultimate .foil, .c-ultimate { --rim: #c98a4b; --sheen: rgba(255, 210, 160, 0.5); }
+.r-collector .foil, .c-collector { --rim: #ff7d9c; --sheen: rgba(255, 200, 215, 0.55); }
+.r-ghost .foil, .c-ghost { --rim: #f4f8ff; --sheen: rgba(255, 255, 255, 0.7); }
+.r-starlight .foil, .c-starlight { --rim: #b9fff0; --sheen: rgba(200, 255, 245, 0.65); }
+.r-qcsr .foil, .c-qcsr { --rim: #fff3c4; --sheen: rgba(255, 246, 205, 0.7); }
+
+.card.rarity {
+  --n-silver: linear-gradient(100deg, #aeb9cc, #ffffff 30%, #b4bfd2 50%, #ffffff 72%, #aeb9cc);
+  --n-silver-light: linear-gradient(100deg, #8f9db5, #ffffff 30%, #97a5bd 50%, #ffffff 72%, #8f9db5);
+  --n-gold: linear-gradient(100deg, #ffc021, #fff0a0 28%, #ffbe1a 50%, #fff3b0 72%, #ffc021);
+  --n-gold-light: linear-gradient(100deg, #e09a00, #ffe27a 28%, #f0ab00 50%, #fff0a8 72%, #e09a00);
+  --n-holo: linear-gradient(100deg, #c4d0f2, #f6c4ff 18%, #ace6ff 36%, #c4ffe0 54%, #c6c5ff 72%, #ffd0e4 90%);
+  --n-holo-light: linear-gradient(100deg, #b9c8f0, #f3b8ff 18%, #a0e2ff 36%, #b8ffd8 54%, #b9b8ff 72%, #ffc4de 90%);
+}
+/* Synchro: fondo bianco, servono tinte scure e niente bordo */
+.card.rarity.frame-synchro {
+  --n-silver: linear-gradient(100deg, #5d6a82, #98a6bf 30%, #5d6a82 50%, #a3b0c7 72%, #5d6a82);
+  --n-gold: linear-gradient(100deg, #a86a00, #dd9f00 28%, #a86a00 50%, #e2a800 72%, #a86a00);
+  --n-holo: linear-gradient(100deg, #5a6bb0, #a857bd 18%, #2f8fbd 36%, #2f9d68 54%, #6a62c4 72%, #bd5a88 90%);
+}
+.card.frame-synchro.r-ultimate { --name: linear-gradient(100deg, #7a4a1e, #b9803f 45%, #7a4a1e 80%); }
+.card.frame-synchro .foil .f-shade { display: none; }
+/* senza immagine: il nome della cornice disegnata */
+.card.rarity .cf-name { background: var(--name, none); }
+.card.rarity:is(.frame-spell, .frame-trap, .frame-xyz, .frame-link) .cf-name { background: var(--name-light, none); }
+
+/* trame, in ordine di pagina (yugiohcardguide.com/guide_to_card_rarity.html) */
+.foil {
+  --holo: linear-gradient(120deg, #ff5f8a, #ffd15c 22%, #62ff9e 42%, #4cc9ff 62%, #a46bff 82%, #ff5f8a);
+  --cross: repeating-linear-gradient(45deg, rgba(255, 255, 255, 0.45) 0 1px, transparent 1px 5px), repeating-linear-gradient(-45deg, rgba(255, 255, 255, 0.3) 0 1px, transparent 1px 5px);
+  --rows: repeating-linear-gradient(90deg, rgba(0, 0, 0, 0.16) 0 1px, transparent 1px 5px), repeating-linear-gradient(0deg, rgba(255, 255, 255, 0.55) 0 1px, rgba(0, 0, 0, 0.25) 1px 3px);
+  --stars: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 60 60'%3E%3Cg fill='%23fff'%3E%3Cpath d='M15 4l3 8 9 .4-7 5.4 2.400 8.600-7.400-5-7.400 5 2.400-8.600-7-5.400 9-.4z'/%3E%3Cpath opacity='.75' d='M44 32l2 5.500 6 .3-4.700 3.700 1.600 5.800-4.900-3.300-4.900 3.300 1.600-5.800-4.700-3.700 6-.3z'/%3E%3Cpath opacity='.6' d='M46 6l1.200 3.300 3.500.1-2.800 2.200 1 3.400-2.900-2-2.900 2 1-3.400-2.800-2.200 3.500-.1z'/%3E%3Cpath opacity='.6' d='M14 42l1.200 3.300 3.500.1-2.800 2.200 1 3.400-2.900-2-2.900 2 1-3.400-2.800-2.200 3.500-.1z'/%3E%3C/g%3E%3C/svg%3E");
+  --glyphs: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 60 80'%3E%3Cg fill='none' stroke='%23fff' stroke-width='2.500'%3E%3Cpath d='M4 12q9-9 18 0-9 8-18 0zM13 9v5M13 17v6q-4 3-7 0M10 34a4 5 0 1 1 6 0l-3 4zM13 38v14M6 42h14M4 60l4-4 4 4 4-4 4 4M4 68l4-4 4 4 4-4 4 4M36 22V8l8-4v18zM32 24h20M34 34q8-6 12 0l6 2-6 4v8M40 46v8M34 34l-2 12 14 2M34 62h18v10H34zM40 62v10M46 62v10'/%3E%3C/g%3E%3C/svg%3E");
+}
+
+/* Rare: nome argento */
+.card.r-rare { --name: var(--n-silver); --name-light: var(--n-silver-light); }
+/* Super: illustrazione olografica. Ultra e Gold: anche il nome d'oro */
+:is(.r-super, .r-ultra, .r-gold, .r-pharaoh) .f-art { opacity: 0.34; background: var(--holo); }
+.card:is(.r-ultra, .r-gold, .r-pharaoh, .r-qcsr) { --name: var(--n-gold); --name-light: var(--n-gold-light); }
+/* Starfoil: stelle su tutta la carta */
+.r-starfoil .f-all { opacity: 0.6; background: var(--stars) 0 0 / 26% auto, linear-gradient(120deg, #7f7aa8, #a07a92 30%, #7a9aa8 60%, #8f7aa8); }
+/* Parallel: velo olografico su tutta la carta */
+.r-parallel .f-all { opacity: 0.5; background: var(--cross), var(--holo); }
+/* Gold: bordi d'oro */
+.r-gold .f-box::before, .r-gold .f-box::after { border-width: max(1px, 0.15em); border-color: #ffd34d #c98a00 #a86e00 #ffe48a; }
+.r-gold .foil::after { box-shadow: inset 0 0 0 max(2px, 0.22em) var(--rim), inset 0 0 0.6em rgba(255, 200, 60, 0.6); }
+/* Millennium: geroglifici su tutta la carta, come su una tavola di pietra. Pharaoh's: una Ultra con i geroglifici */
+.r-millennium .f-all { opacity: 0.6; clip-path: polygon(evenodd, 0 0, 100% 0, 100% 100%, 0 100%, 0 0, 7% 4%, 83% 4%, 83% 12%, 7% 12%, 7% 4%, 0 0, 7% 75%, 93% 75%, 93% 95%, 7% 95%, 7% 75%); background: var(--glyphs) 0 0 / 20% auto, repeating-linear-gradient(90deg, rgba(0, 0, 0, 0.18) 0 1px, transparent 1px 4px), linear-gradient(120deg, #a48a62, #8f9a78 35%, #7c8f9c 65%, #a48a62); }
+.r-pharaoh .f-all { opacity: 0.75; clip-path: inset(18% 11.5% 29.5%); background: var(--glyphs) 0 0 / 15% auto; }
+/* Secret: righe incrociate. Prismatic: griglia orizzontale. Nome argento olografico */
+.r-secret .f-art { mix-blend-mode: overlay; opacity: 0.85; background: var(--cross), linear-gradient(120deg, #ff4fa0, #ffe066 25%, #4dffb8 50%, #4d9dff 75%, #d14dff); }
+.r-prismatic .f-art { mix-blend-mode: overlay; opacity: 0.8; background: var(--rows), var(--holo); }
+.card:is(.r-secret, .r-prismatic, .r-ghost, .r-starlight) { --name: var(--n-holo); --name-light: var(--n-holo-light); }
+/* Ultimate: metallo opaco, bordi in rilievo */
+.r-ultimate .f-art { mix-blend-mode: hard-light; opacity: 0.4; background: repeating-linear-gradient(115deg, rgba(255, 235, 200, 0.5) 0 1px, rgba(40, 25, 10, 0.5) 1px 3px), linear-gradient(120deg, #6b5138, #c9a679 45%, #59483a 70%, #a88a63); }
+.card.r-ultimate { --name: linear-gradient(100deg, #d9a066, #ffe0b8 45%, #d9a066 80%); --name-light: linear-gradient(100deg, #c98a4b, #ffdcae 45%, #c98a4b 80%); }
+.r-ultimate .f-box::before, .r-ultimate .f-box::after { border-color: #f0d3a4 #5a3d1e #4a3014 #d8b27c; box-shadow: 0 0.08em 0.2em rgba(0, 0, 0, 0.7), inset 0 0.08em 0.2em rgba(0, 0, 0, 0.6); }
+/* Collector's: arcobaleno su illustrazione, attributo e bordi, con una trama a impronta digitale */
+.r-collector .f-art { opacity: 0.3; background: var(--holo); }
+.r-collector .f-all { opacity: 0.8; clip-path: polygon(evenodd, 0 0, 100% 0, 100% 100%, 0 100%, 0 0, 9% 76%, 91% 76%, 91% 93.5%, 9% 93.5%, 9% 76%); background: repeating-radial-gradient(ellipse at 30% 40%, rgba(255, 255, 255, 0.5) 0 1px, transparent 1px 4px), linear-gradient(150deg, #ff6b8b, #ffc45c 20%, #7dff9b 40%, #56c8ff 60%, #b27bff 80%, #ff6b8b); }
+/* Ghost: illustrazione senza colori, pallida */
+.r-ghost .f-art { mix-blend-mode: saturation; opacity: 1; background: #808080; }
+.r-ghost .f-all { mix-blend-mode: screen; opacity: 0.4; clip-path: polygon(evenodd, 0 0, 100% 0, 100% 100%, 0 100%, 0 0, 7% 4%, 83% 4%, 83% 12%, 7% 12%, 7% 4%); background: linear-gradient(120deg, #8e98a8, #dfe8f4 35%, #8b93a6 55%, #e6eefb 80%, #98a2b4); }
+/* Starlight e Quarter Century: righe orizzontali spezzate su tutta la carta, tranne il testo */
+.r-starlight .f-all, .r-qcsr .f-all { clip-path: polygon(evenodd, 0 0, 100% 0, 100% 100%, 0 100%, 0 0, 7% 75%, 93% 75%, 93% 95%, 7% 95%, 7% 75%); }
+.r-starlight .f-all { opacity: 0.8; background: var(--rows), linear-gradient(135deg, #1fe0c4, #c8fff4 28%, #ff5fd0 55%, #4d8dff 80%, #1fe0c4); }
+.r-qcsr .f-all { opacity: 0.85; background: var(--rows), linear-gradient(120deg, #ffd76b, #ff7fb8 25%, #fff0b0 45%, #6fd0ff 65%, #c79bff 82%, #ffd76b); }
+.r-qcsr .foil::after { box-shadow: inset 0 0 0 max(1px, 0.14em) var(--rim), inset 0 0 0.9em rgba(255, 214, 110, 0.75); }
+/* Quarter Century: il 25 in filigrana */
+.f-25 { position: absolute; left: 0; right: 0; top: 50%; height: 20%; container-type: inline-size; display: grid; place-items: center; }
+.f-25 span { font: italic 700 24cqi/1 var(--display); letter-spacing: -0.04em; color: rgba(255, 244, 205, 0.6); text-shadow: 0 0 3px rgba(90, 55, 0, 0.9); }
+
+html:is(.lite, .foil-lite) .foil::before { display: none; }
+html:is(.lite, .foil-lite) .rarity:not(.r-ghost) .foil .f-art { mix-blend-mode: screen; opacity: 0.2; }
+html:is(.lite, .foil-lite) .foil .f-all { mix-blend-mode: normal; opacity: 0.16; }
+@media (prefers-reduced-motion: reduce) { .foil::before { display: none; } }
+
+/* negate e coperte hanno un filtro su ogni figlio (duel.css), che isolerebbe il foil: lì la carta non brilla */
+.zone .card.negated > .foil, .zone .card.facedown > .foil { display: none; }
+
+/* etichette e barre */
+.rar-chip { align-self: flex-start; padding: 2px 7px; border: 1px solid var(--rim, var(--line-strong)); color: var(--rim, var(--muted)); font: 600 10px var(--mono); letter-spacing: 0.04em; text-transform: uppercase; }
+.rar-bar { height: 5px; width: 100%; background: rgba(255, 255, 255, 0.12); }
+.rar-bar i { display: block; height: 100%; background: var(--gold); }
+
+/* pagina Challenges */
+.page.challenges { overflow: hidden; }
+.rar-stats { font: 500 12px var(--mono); color: var(--muted); white-space: nowrap; }
+.rar-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 18px; }
+.rar-main { min-height: 0; display: flex; flex-direction: column; gap: 12px; }
+.rar-bar-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.rar-bar-top .select { width: auto; }
+.rar-filters { display: flex; border: 1px solid var(--line-strong); }
+.rar-filter { padding: 8px 14px; border: 0; background: none; color: var(--muted); cursor: pointer; font: 600 12px var(--mono); letter-spacing: 0.04em; text-transform: uppercase; white-space: nowrap; }
+.rar-filter span { margin-left: 7px; opacity: 0.7; }
+.rar-filter:hover { color: var(--text); }
+.rar-filter.on { background: var(--accent); color: var(--on-gold); }
+/* solo la griglia scorre, e solo se le carte non ci stanno */
+.rar-grid { flex: 1; min-height: 0; overflow-y: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 12px; align-content: start; padding: 4px 6px 4px 4px; }
+.rar-grid > .replay-empty { grid-column: 1 / -1; }
+.rar-cell { display: grid; gap: 5px; padding: 0; border: 0; background: none; color: var(--muted); cursor: pointer; font: 500 11px var(--mono); text-align: center; }
+.rar-cell > .card { width: 100%; }
+.rar-cell .rar-bar { height: 3px; }
+.rar-cell:hover, .rar-cell.on { color: var(--text); }
+.rar-cell.on > .card { outline: 2px solid var(--accent); outline-offset: 2px; }
+.rar-cell:focus-visible { outline: none; }
+.rar-cell:focus-visible > .card { outline: 2px solid var(--text); outline-offset: 2px; }
+.rar-detail { min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; padding: 16px; border: 1px solid var(--line); background: rgba(10, 12, 18, 0.7); }
+.rar-big { align-self: center; width: min(210px, 100%, calc(var(--vh, 1vh) * 27)); }
+.rar-big > .card { width: 100%; }
+.rar-info { display: flex; flex-direction: column; gap: 9px; min-width: 0; }
+.rar-name { font: 600 18px/1.2 var(--display); }
+/* altezza fissa: provando una rarità il riquadro non deve spostarsi sotto il puntatore */
+.rar-now { display: flex; align-items: center; gap: 8px; height: 22px; white-space: nowrap; }
+.rar-pips { display: flex; justify-content: space-between; margin: 4px -3px 0; }
+.rar-pip { flex: 1; display: grid; place-items: center; height: 24px; padding: 0; border: 0; background: none; cursor: pointer; }
+.rar-pip i { width: 9px; height: 9px; transform: rotate(45deg); border: 1px solid var(--line-strong); }
+.rar-pip.on i { background: var(--rim); border-color: var(--rim); }
+.rar-pip.next i { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.rar-pip:hover i, .rar-pip:focus-visible i { transform: rotate(45deg) scale(1.4); border-color: var(--rim); }
+.rar-help { margin: 2px 0 0; }
+/* telefono: la carta scelta in alto, compatta, sotto la griglia */
+html.mobile .rar-stats { font-size: 11px; }
+html.mobile .rar-body { gap: 12px; }
+html.mobile .rar-filter { padding: 8px 9px; font-size: 10px; }
+html.mobile .rar-bar-top .select { min-width: 0; flex: 0 1 150px; }
+html.mobile .rar-grid { grid-template-columns: repeat(auto-fill, minmax(62px, 1fr)); gap: 9px; }
+html.mobile:not(.landscape) .rar-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+html.mobile:not(.landscape) .rar-detail { order: -1; flex-direction: row; padding: 10px; gap: 12px; overflow: visible; }
+html.mobile:not(.landscape) .rar-big { width: 104px; flex: none; }
+html.mobile:not(.landscape) .rar-info { flex: 1; gap: 6px; }
+html.mobile.landscape .rar-body { grid-template-columns: minmax(0, 1fr) 270px; }
+html.mobile.landscape .rar-detail { flex-direction: row; padding: 10px; gap: 10px; }
+html.mobile.landscape .rar-big { width: 84px; flex: none; align-self: flex-start; }
+html.mobile.landscape .rar-info { flex: 1; gap: 5px; }
+html.mobile .rar-name { font-size: 14px; }
+html.mobile .rar-now { flex-wrap: wrap; align-content: flex-start; gap: 2px 8px; height: 40px; }
+
+/* fine duello */
+.rar-result { justify-self: center; display: grid; gap: 8px; justify-items: center; margin-top: 8px; }
+/* spazio per il pannello della rivincita, sotto */
+.result:has(.rar-result) { padding-bottom: calc(var(--vh) * 14); }
+.rar-result-head { font: 600 12px var(--mono); letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); }
+.rar-result-cards { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; max-width: min(92vw, 670px); }
+.rar-result-card { width: 84px; display: grid; gap: 4px; justify-items: center; font-size: 12px; }
+.rar-result-card b { color: var(--text); line-height: 1.15; }
+.rar-result-card.new b { color: var(--gold); }
+.rar-result-card.new .card { animation: pop-in 0.5s; }
+.rar-result-card small { color: var(--muted); }
+html.mobile .rar-result-cards { gap: 6px; }
+html.mobile .rar-result-card { width: 48px; font-size: 9px; }
+/* telefono in orizzontale: riepilogo in alto e compatto, sotto c'è il pannello della rivincita */
+html.mobile.landscape .result:has(.rar-result) { place-content: start center; gap: 3px; padding: 6px 0 0; }
+html.mobile.landscape .result:has(.rar-result) .result-title { font-size: 34px; }
+html.mobile.landscape .result:has(.rar-result) .result-sub { font-size: 13px; }
+html.mobile.landscape .result:has(.rar-result) .result-leave { display: none; }
+html.mobile.landscape .result:has(.rar-result) ~ .rematch-panel { bottom: 8px; gap: 6px; padding: 8px 14px; }
+html.mobile.landscape .rar-result { gap: 4px; margin-top: 2px; }
+html.mobile.landscape .rar-result-card { width: 60px; }
+html.mobile.landscape .rar-result-card > .card { width: 44px; }
