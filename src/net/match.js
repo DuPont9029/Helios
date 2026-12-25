@@ -8,6 +8,7 @@ import { banlistByName, validateDeck } from "../deck/deck.js";
 import { validSleeve } from "../data/sleeve.js";
 import { validPendulumIcons } from "../data/pendulum.js";
 import { validMoai } from "../data/moai.js";
+import { validRarities } from "../data/challenges.js";
 import { validMessage, cleanOptions, BAD_RESPONSE, MAX_SIZE } from "./guard.js";
 import { encode } from "./peer.js";
 import { useRemoteBanlist } from "../data/custom-banlists.js";
@@ -211,6 +212,7 @@ export async function fitHello(mux, msg, deck) {
     () => msg.moai && (msg.moai = { ...msg.moai, drawing: "" }),
     () => (msg.pendulum = null),
     () => (msg.sleeve = null),
+    () => (msg.rarity = null),
   ]) {
     drop();
     if (fits(mux, msg)) {
@@ -240,6 +242,9 @@ export async function negotiate(mux, opts) {
     pendulum: opts.pendulum ?? null,
     // Aspetto del Moai (campo facoltativo, come le gemme).
     moai: opts.moai ?? null,
+    // Rarità sbloccate con le sfide (campo facoltativo): { codice: rarità }, l'avversario le vede sulle mie carte.
+    // Solo Main ed Extra Deck: il Side non si rivela.
+    rarity: validRarities(opts.rarity, { main: opts.deck.main, extra: opts.deck.extra }),
     // Foto del profilo (campo facoltativo): l'avversario la vede accanto al nome anche senza la scheda sui relay.
     avatar: validAvatar(opts.avatar),
     options: opts.host ? opts.options : undefined,
@@ -342,6 +347,8 @@ export async function negotiate(mux, opts) {
   const pendulums = iAmFirst ? [opts.pendulum ?? null, theirGems] : [theirGems, opts.pendulum ?? null];
   const theirMoai = validMoai(hello.moai);
   const moais = iAmFirst ? [opts.moai ?? null, theirMoai] : [theirMoai, opts.moai ?? null];
+  const theirRarity = validRarities(hello.rarity, { main: hello.deck.main, extra: hello.deck.extra });
+  const rarities = iAmFirst ? [opts.rarity ?? null, theirRarity] : [theirRarity, opts.rarity ?? null];
   return {
     me: iAmFirst ? 0 : 1,
     names,
@@ -350,6 +357,7 @@ export async function negotiate(mux, opts) {
     sleeves,
     pendulums,
     moais,
+    rarities,
     sameData,
     iWinToss,
     options,

@@ -25,6 +25,8 @@ import { toast, openModal } from "./ui/modal.js";
 import { startSocial, onInvite, onInviteCancel, onFriendRequest, replyInvite, statusChanged, goingOffline, onlineCount, onSocialChange } from "./net/social.js";
 import { showComboTrainer } from "./ui/combos.js";
 import { showReplays } from "./ui/replay.js";
+import { showChallenges } from "./ui/challenges.js";
+import { applyLite } from "./ui/lite.js";
 import { listReplays } from "./data/replays.js";
 import { preloadEngine } from "./duel/engine-client.js";
 import { showCardAccess } from "./ui/card-tools/access.js";
@@ -140,6 +142,7 @@ function homeProfile(go) {
     const from = t && Number.isFinite(t.min) ? t.min : 1400;
     const pct = p && t?.next ? Math.max(0.04, Math.min(1, (p.rating - from) / (t.next.min - from))) : p ? 1 : 0;
     el.replaceChildren(
+      settings.rarities ? h("button.btn.ghost.round.hp-challenges", { title: "Challenges: unlock rarities for your cards", "aria-label": "Challenges", onclick: go(() => showChallenges(app)) }, icon("trophy")) : "",
       h("div.hp-txt",
         h("div.hp-name",
           h("b", { title: name }, name),
@@ -216,7 +219,7 @@ function home(section = null) {
       "div.home",
       h(
         "header.home-head",
-        h("div.logo", h("span.logo-mark", "◆"), h("span", "HELI"), h("b", "OS"), h("small", `v${version.replace(/\.0$/, "")}`), h("span.beta-badge", { title: "Beta: some features may still change or have bugs" }, "BETA")),
+        h("div.logo", h("span.logo-mark", "◆"), h(`span${holidays() ? ".santa" : ""}`, "HELI"), h("b", "OS"), h("small", `v${version.replace(/\.0$/, "")}`), h("span.beta-badge", { title: "Beta: some features may still change or have bugs" }, "BETA")),
         homeProfile(go),
         installButton(),
         fullscreenButton(),
@@ -376,6 +379,11 @@ window.addEventListener("resize", fitScreen);
 // Entrando e uscendo dal duello cambia la larghezza di riferimento.
 new MutationObserver(fitScreen).observe(app.root, { childList: true });
 
+/** Feste di Natale (1 dicembre - 6 gennaio): cappello di Babbo Natale sul logo della home. */
+function holidays(d = new Date()) {
+  return d.getMonth() === 11 || (d.getMonth() === 0 && d.getDate() <= 6);
+}
+
 // Un salvataggio non riuscito (spazio del browser pieno): si dice sempre, da qualunque pagina arrivi.
 let lastStoreError = { message: "", at: 0 };
 window.addEventListener("helios-store-error", (e) => {
@@ -387,6 +395,7 @@ window.addEventListener("helios-store-error", (e) => {
 
 async function boot() {
   const status = h("div.boot-status", "Loading…");
+  applyLite();
   app.root.append(h("div.boot", h("div.logo.big", h("span.logo-mark", "◆"), h("span", "HELI"), h("b", "OS")), status));
   try {
     await loadDatabase((t) => (status.textContent = t));
@@ -399,7 +408,7 @@ async function boot() {
     // mazzi, combo, spreadsheet, cube, draft e aspetto (sleeve, gemme Pendulum, Moai) salvati con il profilo
     syncProfileStore()
       .then(({ restored: r }) => {
-        const parts = [[r.deck, "deck"], [r.combo, "combo"], [r.sheet, "spreadsheet"], [r.cube, "cube"], [r.run, "draft"], [r.setting, "appearance setting"]]
+        const parts = [[r.deck, "deck"], [r.combo, "combo"], [r.sheet, "spreadsheet"], [r.cube, "cube"], [r.run, "draft"], [r.challenge, "challenge"], [r.setting, "appearance setting"]]
           .filter(([n]) => n)
           .map(([n, w]) => `${n} ${w}${n === 1 ? "" : "s"}`);
         if (parts.length) toast(`${parts.join(", ")} restored from your profile`, { kind: "ok" });

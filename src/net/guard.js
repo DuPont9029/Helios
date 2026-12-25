@@ -71,7 +71,7 @@ const SHAPES = {
     // Anche l'Extra Deck: con "No Deck building limits" può superare 15.
     isObj(m.deck) && codes(m.deck.main, 400) && codes(m.deck.extra, 400) && (m.options === undefined || isObj(m.options)) &&
     (m.pk === undefined || (isStr(m.pk, 64) && HEX64.test(m.pk))) && (m.ranked === undefined || typeof m.ranked === "boolean") &&
-    (m.moai == null || isObj(m.moai)) &&
+    (m.moai == null || isObj(m.moai)) && (m.rarity == null || isObj(m.rarity)) &&
     // carte personalizzate del mazzo (le controlla una per una data/custom-cards.js: cleanCard)
     (m.custom == null || (Array.isArray(m.custom) && m.custom.length <= 120 && m.custom.every(isObj))) &&
     // torneo TCG/OCG: la decklist registrata (Main, Extra, Side) e il sale della sua impronta

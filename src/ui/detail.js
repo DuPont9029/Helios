@@ -23,7 +23,8 @@ document.addEventListener("keydown", (e) => {
 });
 
 /**
- * @param opts { actions(code) → nodi da mostrare sotto l'immagine (es. pulsanti "+ Main"),
+ * @param opts { face(code) → l'immagine grande, se non è quella normale (es. con la rarità, in duello),
+ *   actions(code) → nodi da mostrare sotto l'immagine (es. pulsanti "+ Main"),
  *   related: mostra le carte collegate (come in Master Duel), che si aprono cliccandole e si trascinano nel mazzo }
  */
 export function createDetailPanel(opts = {}) {
@@ -41,7 +42,7 @@ export function createDetailPanel(opts = {}) {
       // Immagine e pulsanti restano fermi: scorre solo il testo.
       clear(el).append(
         ...only([
-          h("div.detail-card", cardFace(code)),
+          h("div.detail-card", (opts.face ?? cardFace)(code)),
           opts.actions && h("div.detail-actions", opts.actions(code)),
           h(
             "div.detail-scroll",

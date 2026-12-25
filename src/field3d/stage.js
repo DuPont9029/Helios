@@ -30,6 +30,9 @@ const PET_MIN_FIT = 0.45;
 const PET_PORTRAIT_X = 20;
 const PET_PORTRAIT_Z = 37;
 const PET_PORTRAIT_FIT = 0.75;
+const WAKE_ON = ["pointermove", "pointerdown", "keydown"];
+const IDLE_AFTER = 4000; // ms senza niente di nuovo
+const IDLE_FPS = 30;
 const PET_IDLE_MS = 100; // Moai a riposo: ridisegnati ogni tanto (respirano appena), a ogni fotogramma solo se sparano
 const PET_COOLDOWN = 1500; // ms tra un colpo e l'altro del proprio Moai
 // Altezza dei supporti di Deck ed Extra Deck nei campi di Master Duel (misurata: piatti, a 1.46 in quasi tutti).
@@ -105,8 +108,16 @@ export class FieldStage {
     this.resize = new ResizeObserver(this.onResize);
     this.resize.observe(host);
     window.addEventListener("resize", this.onResize);
+    this.wake = this.wake.bind(this);
+    for (const ev of WAKE_ON) window.addEventListener(ev, this.wake, { passive: true, capture: true });
+    this.wake();
     this.frame = this.frame.bind(this);
     requestAnimationFrame(this.frame);
+  }
+
+  /** Succede qualcosa (il giocatore, una mossa, un colpo): per un po' il campo va a piena velocità. */
+  wake() {
+    this.lastWake = performance.now();
   }
 
   /** Livello di qualità in uso (LEVELS in quality.js). */
@@ -610,9 +621,10 @@ export class FieldStage {
       this.align();
       this.onLevel?.(this.level);
     }
-    // Limite di fotogrammi dei livelli leggeri: il resto del tempo va a carte, animazioni e motore.
-    const { fps } = this.level;
-    if (fps && now - this.lastDraw < 1000 / fps - 4) return;
+    // Limite di fotogrammi: quello dei livelli leggeri (il resto del tempo va a carte, animazioni e motore), mai più di
+    // 60, e IDLE_FPS quando non succede niente (nessuno muove il puntatore né gioca): lo sfondo si muove piano.
+    const fps = now - this.lastWake > IDLE_AFTER ? IDLE_FPS : this.level.fps || 60;
+    if (now - this.lastDraw < 1000 / fps - 4) return;
     this.lastDraw = now;
     const dt = Math.min(this.clock.getDelta(), 1 / 15);
     const b = this.logButton;
@@ -656,6 +668,7 @@ export class FieldStage {
     this.timers.forEach(clearTimeout);
     this.resize.disconnect();
     window.removeEventListener("resize", this.onResize);
+    for (const ev of WAKE_ON) window.removeEventListener(ev, this.wake, { capture: true });
     this.field?.dispose();
     this.field = null;
     for (const m of this.pets?.list ?? []) m.dispose();

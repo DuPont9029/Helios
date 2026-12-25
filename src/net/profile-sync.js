@@ -1,4 +1,4 @@
-// Mazzi, combo, spreadsheet, cube, draft giocati (pool, mazzo e risultati) e aspetto (sleeve, gemme Pendulum, Moai)
+// Mazzi, combo, spreadsheet, cube, sfide dei mazzi, draft giocati (pool, mazzo e risultati) e aspetto (sleeve, gemme Pendulum, Moai)
 // salvati con il profilo, come le carte personalizzate (net/custom-cards-sync.js): ogni
 // elemento è un evento NIP-78 (kind 30078) sostituibile sui relay della classifica, cifrato per sé stessi (NIP-44),
 // con d = "helios-store-v1:tipo:id". Importando il profilo su un altro browser tornano; le cancellazioni lasciano un
@@ -24,6 +24,7 @@ import { settings, setSettingRaw } from "../data/settings.js";
 import { validSleeve } from "../data/sleeve.js";
 import { validPendulumIcons } from "../data/pendulum.js";
 import { validMoai } from "../data/moai.js";
+import { loadChallenges, writeChallengesRaw, cleanProgress, mergeProgress } from "../data/challenges.js";
 
 const KIND = 30078;
 const TAG = "helios-store-v1";
@@ -71,13 +72,14 @@ const VALID_SETTING = { sleeve: validSleeve, pendulumIcon: validPendulumIcons, m
 /**
  * Un adattatore per tipo: list() l'elenco salvato (elementi con id), write(arr) lo riscrive senza registrare
  * modifiche, skip(item) se non va nel backup, clean(item) controlla quelli che arrivano (null = scartato),
- * slim(item) una versione più leggera se è troppo grande anche a parti.
+ * slim(item) una versione più leggera se è troppo grande anche a parti, merge(mio, arrivato) se i due si uniscono.
  */
 const ADAPTERS = {
   deck: { list: loadDecks, write: writeDecksRaw, skip: isDefaultDeck },
   combo: { list: () => loadComboStore().combos, write: (combos) => writeComboStoreRaw({ ...loadComboStore(), combos }) },
   sheet: { list: () => loadComboStore().sheets, write: (sheets) => writeComboStoreRaw({ ...loadComboStore(), sheets }) },
   cube: { list: loadFormats, write: writeFormatsRaw, clean: cleanFormat },
+  challenge: { list: loadChallenges, write: writeChallengesRaw, clean: cleanProgress, merge: mergeProgress },
   // i draft online hanno già il loro backup (net/tournament-store.js)
   run: {
     list: loadRuns,
@@ -186,7 +188,30 @@ function publish(type, id, data, urls = eloRelays()) {
   return job.finally(() => uploads.get(d) === job && uploads.delete(d));
 }
 
+/**
+ * Prima di pubblicare un elemento che si unisce (progressi delle sfide): un altro browser aperto può aver pubblicato i suoi
+ * dopo la nostra ultima lettura, e questo invio li coprirebbe.
+ */
+async function mergeFromRelays(type, id, urls = eloRelays()) {
+  const { merge, clean } = ADAPTERS[type];
+  const { pk } = identity();
+  const { events } = await readRelays(pool(), urls, { kinds: [KIND], authors: [pk], "#d": [`${TAG}:${type}:${id}`] });
+  for (const ev of events) {
+    let theirs = null;
+    try {
+      if (verifyEvent(ev)) theirs = clean((await unpack(nip44.v2.decrypt(ev.content, selfKey()))).item);
+    } catch {
+      /* non leggibile: niente da unire */
+    }
+    const mine = localItem(type, id);
+    if (identity().pk !== pk || !mine || theirs?.id !== id) continue;
+    const both = merge(mine, theirs);
+    if (JSON.stringify(both) !== JSON.stringify(mine)) applyRemote(type, id, both, Math.max(Date.now(), syncTimes()[`${type}:${id}`] ?? 0));
+  }
+}
+
 async function uploadItem(type, id, urls) {
+  if (ADAPTERS[type].merge) await mergeFromRelays(type, id, urls).catch(() => {});
   const item = localItem(type, id);
   const at = syncTimes()[`${type}:${id}`];
   if (!item || !at || !uploadable(type, item)) return false;
@@ -311,6 +336,17 @@ export function syncProfileStore() {
         continue;
       }
       if (dead[key] && dead[key].at >= r.at) continue; // cancellato qui dopo
+      const merge = ADAPTERS[r.type].merge;
+      if (mine && merge) {
+        // Progressi fatti su due browser: si uniscono qualunque sia il più recente. Se il backup non ha già tutto,
+        // la versione unita conta come una modifica di adesso, così riparte verso il backup (sotto).
+        const both = merge(mine, r.item);
+        const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+        const at = same(both, r.item) ? r.at : Math.max(Date.now(), r.at + 1);
+        if (same(both, mine)) setSyncTimes({ ...syncTimes(), [key]: at });
+        else if (applyRemote(r.type, r.id, both, at)) restored[r.type]++;
+        continue;
+      }
       if (mine && (times[key] ?? 0) >= r.at) continue;
       if (!mine && r.type === "deck" && lists().deck.some((d) => sameDeck(d, r.item))) continue;
       if (applyRemote(r.type, r.id, r.item, r.at)) restored[r.type]++;

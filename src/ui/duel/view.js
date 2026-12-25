@@ -2,6 +2,7 @@
 import { fullscreenButton } from "../fullscreen.js";
 import { h, clear, sleep, rect, viewportSize } from "../dom.js";
 import { cardFace } from "../card.js";
+import { applyRarity, shownRarity } from "../rarity.js";
 import { openModal } from "../modal.js";
 import { createDetailPanel } from "../detail.js";
 import { Board, key } from "./board.js";
@@ -15,7 +16,7 @@ import { settings } from "../../data/settings.js";
 import { HINT, LOC, MSG, PHASE, PHASE_NAMES, POS } from "../../core/constants.js";
 import { formatClock } from "../../duel/clock.js";
 import { chooseField } from "../../data/fields3d.js";
-import { Governor, LEVELS } from "../../field3d/quality.js";
+import { startLevel } from "../lite.js";
 
 // Inclinazione del campo 3D nel duello con "Tilted view" (Settings → Field), in gradi.
 const FIELD_TILT = 30;
@@ -49,13 +50,14 @@ export class DuelView {
     this.lp = [0, 0];
     this.onPileActions = null;
     // Finestra della carta: compare tenendo premuta una carta (o cliccando un nome nel registro), non sempre.
-    this.peek = createDetailPanel();
+    this.peek = createDetailPanel({ face: (code) => applyRarity(cardFace(code), this.peekRarity(code)) });
     this.hoverCode = 0;
     this.board = new Board({
       me: this.me,
       reveal: this.reveal,
       separatePz: !!opts.separatePz,
       pendulums: opts.pendulums ?? null,
+      rarities: opts.rarities ?? null,
       onHover: (code) => this.hover(code),
       onPile: (p, loc) => this.openPile(p, loc),
       onCardMenu: (el, items) => this.openActionMenu(el, items),
@@ -106,8 +108,11 @@ export class DuelView {
     // il campo 2D non compare per un attimo prima di quello importato.
     const wanted = !!settings.field3d;
     // Dispositivi lenti: effetti CSS più leggeri, anche con il campo 2D; con quello 3D segue la qualità automatica.
-    const lite = (level) => this.el.classList.toggle("gfx-lite", level.lite);
-    lite(LEVELS[new Governor(settings.graphics, { cores: navigator.hardwareConcurrency || undefined, memory: navigator.deviceMemory || undefined }).level]);
+    const lite = (level) => {
+      this.el.classList.toggle("gfx-lite", level.lite);
+      document.documentElement.classList.toggle("foil-lite", level.lite); // le finestre stanno fuori dal duello
+    };
+    lite(startLevel());
     this.main.classList.toggle("field3d", wanted);
     this.main.classList.toggle("loading3d", wanted);
     let choice;
@@ -212,6 +217,7 @@ export class DuelView {
   /** Finestra della carta. sticky: resta finché non si clicca altrove (es. un nome nel registro). */
   peekCard(code, sticky = false) {
     if (!code) return;
+    this.peek.clear(); // la stessa carta può avere un'altra rarità dall'altra parte del campo
     this.peek.show(code);
     this.peekEl.classList.add("show");
     this.peekSticky = sticky;
@@ -247,6 +253,11 @@ export class DuelView {
     document.body.classList.remove("peek-beside");
   }
 
+  /** Rarità nella finestra della carta: quella della carta toccata (le due copie possono averla diversa), se c'è. */
+  peekRarity(code) {
+    return Number(this.peekFace?.dataset.code) === code ? shownRarity(this.peekFace) : this.board.rarityOf(code);
+  }
+
   /**
    * Finestra della carta, a sinistra sopra il campo: compare cliccando una carta (sul campo, in mano, nelle finestre
    * delle scelte, nel registro) e resta finché non si clicca altrove. Tenendo premuta una carta compare subito e
@@ -256,6 +267,7 @@ export class DuelView {
     const cardAt = (t) => {
       const face = t.closest?.(".card[data-code]");
       const code = Number(face?.dataset.code) || 0;
+      this.peekFace = code ? face : null;
       if (code) return code;
       return t.closest?.(".pick-card, .action-row, .announce-row, .activate-card, .lingering-card") ? this.hoverCode : 0;
     };
@@ -562,8 +574,11 @@ export class DuelView {
       ui.hidden = !state;
       if (!state) continue;
       const [time, speed] = [...ui.children].slice(-2);
-      time.textContent = formatClock(state.left);
-      speed.textContent = state.speed > 1 ? `×${state.speed}` : "";
+      // si scrive solo quello che cambia: l'orologio passa di qui cinque volte al secondo
+      const left = formatClock(state.left);
+      const mul = state.speed > 1 ? `×${state.speed}` : "";
+      if (time.textContent !== left) time.textContent = left;
+      if (speed.textContent !== mul) speed.textContent = mul;
       ui.classList.toggle("running", state.running);
       ui.classList.toggle("fast", state.speed > 1);
       ui.classList.toggle("low", state.left < 30000);
@@ -810,7 +825,7 @@ export class DuelView {
     const [p, , seq] = k.split(":").map(Number);
     const owner = this.board.snapshot?.players[p]?.mzone?.[seq];
     const items = mats.map((code) => {
-      const tile = h("div.pile-item", cardFace(code));
+      const tile = h("div.pile-item", applyRarity(cardFace(code), this.board.rarityOf(code, owner?.owner ?? p)));
       tile.addEventListener("mouseenter", () => this.hover(code));
       return tile;
     });
@@ -838,6 +853,7 @@ export class DuelView {
         const actions = this.onPileActions?.(key(p, loc, i)) ?? [];
         const face = cardFace(visible ? info.code : 0, { faceDown: !visible });
         face.dataset.owner = p;
+        if (visible) applyRarity(face, this.board.rarityOf(info.code, p));
         // Bandita coperta: senza caratteristiche (non è un mostro né una magia/trappola per gli effetti),
         // nascosta all'avversario; il proprietario la vede, segnata come "Face-down".
         const fd = loc === LOC.REMOVED && info.position & POS.FACEDOWN;
@@ -945,9 +961,9 @@ export class DuelView {
     return this.wait(cls === "turn" ? 900 : 450);
   }
 
-  async splash(code, label, cls = "", hidden = false) {
+  async splash(code, label, cls = "", hidden = false, owner = null) {
     if (!this.speed || !code) return;
-    const s = h(`div.splash.${cls || "plain"}`, h("div.splash-card", cardFace(hidden ? 0 : code, { faceDown: hidden })), h("div.splash-label", label), h("div.splash-name", hidden ? "Face-down monster" : cardName(code)));
+    const s = h(`div.splash.${cls || "plain"}`, h("div.splash-card", applyRarity(cardFace(hidden ? 0 : code, { faceDown: hidden }), hidden ? null : this.board.rarityOf(code, owner))), h("div.splash-label", label), h("div.splash-name", hidden ? "Face-down monster" : cardName(code)));
     this.overlay.append(s);
     if (!hidden) this.hover(code);
     await this.wait(750);
@@ -964,6 +980,7 @@ export class DuelView {
     if (!this.speed || !from || !to) return;
     const ghost = cardFace(faceDown ? 0 : code, { faceDown });
     if (owner != null) ghost.dataset.owner = owner;
+    if (!faceDown) applyRarity(ghost, this.board.rarityOf(code, owner));
     ghost.classList.add("fly-ghost");
     const w = 64;
     const host = rect(this.overlay);
@@ -1040,7 +1057,8 @@ export class DuelView {
     const codes = cards.map((c) => c.code).filter(Boolean);
     if (!this.speed || !codes.length) return;
     const shown = codes.slice(0, 8);
-    const row = h("div.reveal-row", shown.map((code) => h("div.splash-card", cardFace(code))));
+    const owner = cards.find((c) => c.code)?.controller ?? null;
+    const row = h("div.reveal-row", shown.map((code) => h("div.splash-card", applyRarity(cardFace(code), this.board.rarityOf(code, owner)))));
     row.style.setProperty("--n", shown.length);
     const s = h(
       "div.splash.reveal",
@@ -1267,18 +1285,18 @@ export class DuelView {
         return;
       }
       case MSG.SUMMONING:
-        return this.splash(m.code, "Normal Summon", "summon");
+        return this.splash(m.code, "Normal Summon", "summon", false, m.controller);
       case MSG.SPSUMMONING:
         // Coperto: all'avversario non si dice quale mostro è.
-        return this.splash(m.code, this.pendulumSummon ? "Pendulum Summon" : "Special Summon", "spsummon", !this.canSeeMsg(m.controller, m.location, m.position));
+        return this.splash(m.code, this.pendulumSummon ? "Pendulum Summon" : "Special Summon", "spsummon", !this.canSeeMsg(m.controller, m.location, m.position), m.controller);
       case MSG.SPSUMMONED:
         this.pendulumSummon = false; // fine della Pendulum Summon (vedi DuelSession)
         return;
       case MSG.FLIPSUMMONING:
-        return this.splash(m.code, "Flip Summon", "summon");
+        return this.splash(m.code, "Flip Summon", "summon", false, m.controller);
       case MSG.CHAINING:
         this.showChainBadge(m);
-        return this.splash(m.code, `Chain ${m.chain_size}`, "chain");
+        return this.splash(m.code, `Chain ${m.chain_size}`, "chain", false, this.board.ownerOf(m));
       case MSG.CHAIN_END:
         this.clearChainBadges();
         return;
@@ -1340,6 +1358,7 @@ export class DuelView {
   }
 
   render(snapshot) {
+    this.stage?.wake(); // una mossa: il campo 3D torna a piena velocità
     this.board.render(snapshot);
     this.syncPiles(snapshot);
     this.turn = snapshot.turn;
@@ -1370,7 +1389,8 @@ export class DuelView {
     return official;
   }
 
-  showResult({ winner, reason, text, sub: extra }) {
+  /** panel: riquadro in più sotto il risultato (es. le sfide avanzate, ui/rarity.js). */
+  showResult({ winner, reason, text, sub: extra, panel = null }) {
     this.loading.close(); // duello finito prima di cominciare (es. collegamento perso durante il caricamento)
     const won = winner === this.me;
     const draw = winner === 2 || winner == null;
@@ -1383,6 +1403,7 @@ export class DuelView {
         { title: "Click to leave", onclick: () => this.opts.onLeave?.() },
         h(`div.result-title${title.length > 11 ? ".long" : ""}`, title),
         sub && h("div.result-sub", sub),
+        panel,
         h("div.result-leave", "Click anywhere to leave")
       )
     );
@@ -1416,6 +1437,7 @@ export class DuelView {
   destroy() {
     document.body.classList.remove("peek-beside");
     this.destroyed = true;
+    document.documentElement.classList.remove("foil-lite");
     this.stage?.dispose();
     document.removeEventListener("contextmenu", this.contextHandler);
     for (const ev of ["pointerdown", "pointerup", "pointermove"]) document.removeEventListener(ev, this.buttonsHandler, true);

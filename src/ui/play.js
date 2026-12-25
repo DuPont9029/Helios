@@ -13,6 +13,7 @@ import { MAX_BEST_OF, clampBestOf, newSeries } from "../duel/series.js";
 import { validSleeve } from "../data/sleeve.js";
 import { pendulumIcons } from "../data/pendulum.js";
 import { moaiConfig, MOAI_CPU } from "../data/moai.js";
+import { deckRarities, WIN_POINTS } from "../data/challenges.js";
 import { openSideEditor } from "./editor.js";
 import { connectViaServer, createInvite, acceptInvite, completeInvite, waitOpen, signalingAvailable, resolveIceServers } from "../net/signaling.js";
 import { connectViaNostr, isNostrCode } from "../net/nostr-room.js";
@@ -327,6 +328,10 @@ export function showLocalSetup(app, { vsCpu }) {
             const moais = [null, null];
             moais[me] = moaiConfig();
             if (vsCpu) moais[1 - me] = MOAI_CPU;
+            const rarities = [null, null];
+            rarities[me] = settings.rarities ? deckRarities(savedA) : null;
+            // Mano scelta o pesca in ordine: è una prova, non conta per le sfide.
+            const challenge = settings.rarities && vsCpu && !startState && shuffle[me] ? { deck: savedA, points: WIN_POINTS.cpu } : null;
             // Stato di partenza: carte in mano per prime, carte già in gioco (tolte dal mazzo).
             const custom = startState ? startDuelConfig(startState, { decks: decksByTurn, me, hand: options.hand }) : null;
             // Giocatore 2 senza mazzo ma con una mano scelta: pesca solo quella, mai nei turni.
@@ -340,7 +345,7 @@ export function showLocalSetup(app, { vsCpu }) {
               onExit: () => app.home("training"),
               // Tra i duelli della partita si apre il Side Deck (se c'è almeno un mazzo con carte nel Side).
               sideDeck: series.bestOf > 1,
-              controllers, me, names, reveal: !vsCpu, timer: options.timer, sleeves, pendulums, moais,
+              controllers, me, names, reveal: !vsCpu, timer: options.timer, sleeves, pendulums, moais, rarities, challenge,
               match: series,
               // Duello successivo della partita: si fa il side deck, poi inizia chi ha perso (pareggio: stesso ordine).
               onNextGame: async (old) => {
@@ -481,6 +486,18 @@ const CLOCK_SKEW_MS = 2 * 60 * 1000;
 const CONCEDE_ACK_MS = 15000;
 
 /**
+ * Mazzo di cui la partita fa avanzare le sfide (data/challenges.js), null = nessuno (o rarità spente nelle impostazioni). Il mazzo di un draft non conta;
+ * in un torneo TCG/OCG la decklist registrata non ha l'id del mazzo salvato, che si ritrova dal nome.
+ */
+function challengeDeckOf(match) {
+  const deck = match.savedDeck;
+  if (!settings.rarities) return null;
+  if (!match.limited) return deck;
+  if (!match.checkHello) return null;
+  return loadDecks().find((d) => d.name === deck.name) ?? null;
+}
+
+/**
  * Accordo sul duello (seed commit-reveal, lancio della moneta) e avvio della sessione sul collegamento già aperto.
  * Usata sia per il primo duello sia per le rivincite (stesso mux, partita successiva).
  */
@@ -574,6 +591,7 @@ async function playMatch(app, match, old = null) {
     match.deck = d ?? match.deck;
   } else if (old) match.deck = match.savedDeck ?? match.deck;
   match.savedDeck ??= match.deck;
+  const challengeDeck = challengeDeckOf(match);
   let result;
   try {
     const talk = negotiate(match.mux, {
@@ -583,6 +601,7 @@ async function playMatch(app, match, old = null) {
       sleeve: validSleeve(settings.sleeve),
       pendulum: pendulumIcons(),
       moai: moaiConfig(),
+      rarity: challengeDeck ? deckRarities(challengeDeck) : null,
       avatar: settings.avatar || null,
       options: match.options,
       ranked: !!settings.ranked,
@@ -627,7 +646,9 @@ async function playMatch(app, match, old = null) {
     if (app.current === old) app.current = null;
   }
   startSession(app, {
-    controllers, me: result.me, names: result.names, reveal: false, duel: result.duel, timer: result.options.timer, sleeves: result.sleeves, pendulums: result.pendulums, moais: result.moais, mux: match.mux,
+    controllers, me: result.me, names: result.names, reveal: false, duel: result.duel, timer: result.options.timer, sleeves: result.sleeves, pendulums: result.pendulums, moais: result.moais, rarities: result.rarities, mux: match.mux,
+    // result.opponent manca se dall'altra parte c'è lo stesso profilo: contro sé stessi non conta.
+    challenge: challengeDeck && result.opponent ? { deck: challengeDeck, points: WIN_POINTS.online } : null,
     surrenderAck: result.surrenderAck,
     ...(match.onExit ? { onExit: () => match.onExit(app.current) } : {}),
     ranked: result.ranked,

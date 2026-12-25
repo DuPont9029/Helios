@@ -2,6 +2,7 @@
 // Ogni funzione restituisce una Promise con l'oggetto risposta per ocgcore-wasm.
 import { h, clear } from "../dom.js";
 import { cardFace } from "../card.js";
+import { applyRarity } from "../rarity.js";
 import { openModal } from "../modal.js";
 import { key } from "./board.js";
 import { locName } from "./describe.js";
@@ -175,7 +176,7 @@ export class Prompter {
             h(
               "button.action-row",
               { onclick: () => { m.close(); e.choose ? e.choose().then((r) => r && done(r)) : done(e.response); }, onmouseenter: () => this.view.hover(e.card.code) },
-              cardFace(e.card.code),
+              this.face(e.card.code, e.card),
               h("div", h("b", cardName(e.card.code)), h("div.muted", `${e.label}${e.desc ? " — " + e.desc : ""}`), h("div.muted.small", this.where(e.card)))
             )
           )
@@ -240,7 +241,7 @@ export class Prompter {
       title: `${label}: ${cardName(card.code)}`,
       className: "prompt",
       body: [
-        h("div.prompt-card", cardFace(card.code)),
+        h("div.prompt-card", this.face(card.code, card)),
         h("p", "This card can be Summoned in more than one way. Which one?"),
         alt.length ? h("p.muted.small", alt.join(" ")) : null,
       ],
@@ -283,7 +284,7 @@ export class Prompter {
       body: [
         h(
           "div.activate-q",
-          h("div.activate-card", { onmouseenter: () => this.view.hover(msg.code), onclick: () => this.view.peekCard(msg.code, true) }, cardFace(msg.code)),
+          h("div.activate-card", { onmouseenter: () => this.view.hover(msg.code), onclick: () => this.view.peekCard(msg.code, true) }, this.face(msg.code, msg)),
           h("div.activate-text", h("b", cardName(msg.code)), h("span", text))
         ),
         DECLINE_HINT("No"),
@@ -388,7 +389,7 @@ export class Prompter {
               h(
                 "button.action-row",
                 { onclick: () => done(i), onmouseenter: () => this.view.hover(c.code) },
-                cardFace(c.code),
+                this.face(c.code, c),
                 h("div", h("b", cardName(c.code)), h("div.muted", desc(c)), h("div.muted.small", this.where(c)))
               )
             )
@@ -458,10 +459,16 @@ export class Prompter {
     return { repaint: paint, done };
   }
 
+  /** Carta scoperta con la sua rarità (data/challenges.js). */
+  face(code, card) {
+    return applyRarity(cardFace(code), this.board.rarityOf(code, this.board.ownerOf(card)));
+  }
+
   cardTile(c, extraLabel) {
     const vis = this.visible(c);
     const face = cardFace(vis ? c.code : 0, { faceDown: !vis });
     if (c.controller != null) face.dataset.owner = c.controller;
+    if (vis) applyRarity(face, this.board.rarityOf(c.code, this.board.ownerOf(c)));
     const tile = h("button.pick-card", face, h("div.pick-where", extraLabel ?? this.where(c)));
     tile.addEventListener("mouseenter", () => vis && this.view.hover(c.code));
     return tile;
