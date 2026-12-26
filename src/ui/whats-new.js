@@ -10,6 +10,7 @@ import { renderMarkdown } from "./markdown.js";
 import { openModal } from "./modal.js";
 
 const KEY = "ygoweb.seenVersion";
+const BEFORE_NOTES = "1.0.85"; // ultima versione senza questa finestra
 
 function lastSeen() {
   try {
@@ -72,7 +73,8 @@ export async function maybeWhatsNew(atHome) {
     return settle();
   }
   state = "loading";
-  const list = await loadNotes(seen);
+  // Nessun segno ma già utente: arriva da una versione di prima di questa finestra, quindi non ha visto nessuna novità.
+  const list = await loadNotes(seen ?? BEFORE_NOTES);
   // Intanto si è andati altrove: alla prossima home. Un'altra finestra aperta: si aspetta che si chiuda.
   while (atHome() && document.querySelector(".modal-backdrop, .side-editor-layer")) await new Promise((r) => setTimeout(r, 400));
   if (!atHome()) {
