@@ -1,4 +1,5 @@
 // Mazzi: formati .ydk / ydke:// / codice Omega / lista per nome, salvataggio locale e validazione con le banlist.
+import "../data/first-run.js"; // prima di scrivere: vedi il file
 import { db, getCard, isExtraDeckCard } from "../data/db.js";
 import { TYPE } from "../core/constants.js";
 import { DEFAULT_DECKS } from "../data/default-decks.js";

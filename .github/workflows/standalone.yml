@@ -27,6 +27,15 @@ jobs:
           node-version: 24
           cache: npm
 
+      # Prima di tutto: senza le novità della versione in CHANGELOG.md la release non parte.
+      # (Un tag di prima della 1.0.86, avviato a mano, non ha lo script: resta il testo che la release ha già.)
+      - run: |
+          if [ -f scripts/release-notes.mjs ]; then node scripts/release-notes.mjs "$TAG" > release-notes.md
+          else gh release view "$TAG" --json body -q .body > release-notes.md || echo "Helios $TAG" > release-notes.md; fi
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+
       - run: npm ci
 
       - run: npm run data
@@ -42,6 +51,4 @@ jobs:
           tag_name: ${{ inputs.tag || github.ref_name }}
           prerelease: ${{ contains(inputs.tag || github.ref_name, 'beta') }}
           files: standalone/Helios.html
-          body: |
-            **Helios.html**: the whole client in a single file (app, EDOPro engine, cards and scripts). Download it, open it in a recent browser (tested in Chrome) and play; send it to a friend to duel online (Nostr rooms, peer-to-peer).
-            Internet is still used for online duels, card images and fonts; Vs CPU, Test Duel and the Trainer work offline. Both players need a Helios.html from the same release.
+          body_path: release-notes.md

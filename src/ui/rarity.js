@@ -3,6 +3,7 @@
 import { h } from "./dom.js";
 import { cardFace } from "./card.js";
 import { getCard } from "../data/db.js";
+import { TYPE } from "../core/constants.js";
 import { RARITIES, rarityFor, nextRarity } from "../data/challenges.js";
 import "../styles/rarity.css";
 
@@ -35,7 +36,9 @@ function foilName(el) {
 export function applyRarity(el, id) {
   if (!id || el.classList.contains("back") || !RARITIES.some((r) => r.id === id)) return el;
   el.classList.add("rarity", `r-${id}`);
-  el.append(h("span.foil", { "aria-hidden": "true" }, (LAYERS[id] ?? []).map((l) => h(`i.f-${l}`)), NAMED.has(id) ? foilName(el) : null, id === "qcsr" ? h("div.f-25", h("span", "25")) : null));
+  const pend = !!(getCard(+el.dataset.code)?.type & TYPE.PENDULUM); // altra cornice: riquadri in altre posizioni
+  if (pend) el.classList.add("pend");
+  el.append(h("span.foil", { "aria-hidden": "true" }, (LAYERS[id] ?? []).map((l) => h(`i.f-${l}`)), pend && LAYERS[id]?.includes("box") ? h("i.f-pbox") : null, NAMED.has(id) ? foilName(el) : null, id === "qcsr" ? h("div.f-25", h("span", "25")) : null));
   return el;
 }
 

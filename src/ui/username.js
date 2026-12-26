@@ -498,7 +498,7 @@ const listeners = new Set();
 export const onNameRequests = (fn) => (listeners.add(fn), () => listeners.delete(fn));
 
 /** All'avvio (registro attivo): proposta dello username, richieste degli amici, nome pagato da un amico. */
-export async function initUsernames({ prompt }) {
+export async function initUsernames({ prompt, after = null }) {
   loadRequests();
   if (requests.length) for (const fn of listeners) fn();
   // cambio di account: le richieste sono di quell'account
@@ -529,7 +529,8 @@ export async function initUsernames({ prompt }) {
       } else if (m.kind === "card") toast("Your friend minted your on-chain card", { kind: "ok" });
     }
   });
-  if (prompt) setTimeout(() => openUsernameDialog({ first: true }), 1500);
+  // after: prima si chiude la finestra delle novità (ui/whats-new.js)
+  if (prompt) Promise.resolve(after).then(() => setTimeout(() => openUsernameDialog({ first: true }), 1500));
 }
 
 // ---------------------------------------------------------------- deploy del registro (una volta, chi lo fa paga il gas)
