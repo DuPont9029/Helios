@@ -1,0 +1,29 @@
+/* Finestra "What's new" (ui/whats-new.js) */
+.modal.whats-new { width: min(680px, 100%); }
+.modal.whats-new .modal-body { gap: 16px; min-height: 0; }
+.wn-list { display: grid; gap: 22px; }
+.wn-version { display: grid; justify-items: start; gap: 8px; min-width: 0; }
+.wn-tag { padding: 2px 8px; font: 700 12px var(--mono); letter-spacing: 0.08em; color: var(--on-gold); background: var(--accent); }
+/* .modal-body tiene gli a capo del testo: qui li fa già il Markdown */
+.wn-version .md { white-space: normal; font-size: 14px; line-height: 1.55; overflow-wrap: anywhere; min-width: 0; max-width: 100%; }
+.wn-version .md h3 { margin: 16px 0 6px; font-size: 16px; color: var(--accent); }
+.wn-version .md > :first-child { margin-top: 0; }
+.wn-version .md li { margin: 6px 0; }
+.wn-toggle { color: var(--muted); }
+
+/* Avviso di una versione nuova nella home (ui/update-bar.js, solo nel file singolo) */
+.update-bar {
+  position: absolute; left: 50%; top: 104px; transform: translateX(-50%); z-index: 3;
+  display: flex; align-items: center; gap: 12px; width: max-content; max-width: calc(100% - 24px); padding: 10px 14px;
+  background: rgba(10, 11, 16, 0.97); border: 1px solid var(--line-strong); border-left: 3px solid var(--accent);
+  box-shadow: var(--shadow); overflow: hidden; animation: pop-in 0.18s;
+}
+.update-bar > .icon { color: var(--accent); font-size: 22px; flex: none; width: 22px; overflow: hidden; }
+.update-bar .btn { flex: none; }
+.ub-text { display: grid; gap: 2px; min-width: 0; margin-right: 8px; }
+.ub-text b { font: 700 14px var(--display); letter-spacing: 0.02em; }
+.ub-text span { font-size: 12px; color: var(--muted); }
+.ub-progress { position: absolute; left: 0; bottom: 0; height: 3px; background: var(--accent); transition: width 0.2s; }
+html.mobile .update-bar { top: 132px; width: calc(100% - 24px); max-width: none; padding: 10px; gap: 8px; }
+html.mobile.landscape .update-bar { top: 72px; padding: 6px 10px; }
+html.mobile .ub-text { flex: 1; margin-right: 0; }

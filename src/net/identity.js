@@ -3,6 +3,7 @@
 // risultati e resta solo qui. Dalla 1.0.15 la chiave nasce da 12 parole (seed NIP-06, come i wallet): con le
 // parole, la chiave nsec (NIP-19) o il backup con password (ncryptsec, NIP-49) il profilo si riporta su un
 // altro browser. Le identità create prima non hanno parole: si esportano con nsec.
+import "../data/first-run.js"; // prima di scrivere: vedi il file
 import { schnorr } from "@noble/secp256k1";
 import { generateSeedWords, privateKeyFromSeedWords, validateWords } from "nostr-tools/nip06";
 import * as nip19 from "nostr-tools/nip19";

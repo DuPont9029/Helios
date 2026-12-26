@@ -1,3 +1,7 @@
+import { version } from "../../package.json";
+import { STANDALONE } from "../data/bundle.js";
+import { checkNow } from "./update-bar.js";
+import { showWhatsNew } from "./whats-new.js";
 import { applyLite } from "./lite.js";
 import { h, clear, icon, pickFile } from "./dom.js";
 import { makeSleeve, validSleeve } from "../data/sleeve.js";
@@ -29,6 +33,19 @@ import { COACHING, CARD_TOOLS } from "../data/features.js";
 import { QUALITY } from "../field3d/quality.js";
 import { watchUnlock } from "../prize/unlock.js";
 import { prizeSettingsBox, setupArbiterInvites } from "../prize/ui.js";
+
+/** Standalone: cerca subito una versione nuova; se c'è, l'avviso per installarla è nella home. */
+async function checkUpdates(button) {
+  button.disabled = true;
+  try {
+    const v = await checkNow();
+    toast(v ? `Helios ${v} is available: update it from the home` : `Helios ${version} is the latest version`, { kind: "ok", ms: 4000 });
+  } catch {
+    toast("Could not check for updates: try again later", { kind: "error" });
+  } finally {
+    button.disabled = false;
+  }
+}
 
 /** Copia un testo segreto: prima si conferma. */
 async function copySecret(title, message, text) {
@@ -988,6 +1005,10 @@ export function showSettings(app) {
           check("autoPlace", "Auto-pick the zone when summoning/setting"),
           check("fieldSelect", "Pick materials, targets and costs by clicking the cards on the field"),
           check("rarities", "Card rarities and challenges: win Duels to unlock foils for your cards (your opponent sees them too)"),
+          check("whatsNew", "Show what's new after an update"),
+          h("div.row",
+            h("button.btn.small", { onclick: () => showWhatsNew() }, "What's new"),
+            STANDALONE ? h("button.btn.small", { onclick: (e) => checkUpdates(e.currentTarget) }, "Check for updates") : null),
           sleevePicker()
         ),
         h("section.card-box", h("h3", "Field"), field3dPicker(), moaiPicker(), pendulumPicker()),

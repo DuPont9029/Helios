@@ -11,6 +11,7 @@ import { gzipSync } from "node:zlib";
 const root = new URL("..", import.meta.url).pathname;
 const out = join(root, "dist-standalone");
 const data = join(root, "public/data");
+const { version } = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
 if (!existsSync(join(data, "cards.json"))) throw new Error("public/data is missing: run npm run data first");
 
 rmSync(out, { recursive: true, force: true });
@@ -65,7 +66,10 @@ const CSP = [
   "base-uri 'none'",
   "form-action 'none'",
 ].join("; ");
-html = html.replace(/<meta charset="utf-8" \/>/i, (m) => `${m}\n<meta http-equiv="Content-Security-Policy" content="${CSP}" />`);
+html = html.replace(/<meta charset="utf-8" \/>/i, (m) => `${m}\n<meta http-equiv="Content-Security-Policy" content="${CSP}" />\n<meta name="helios-version" content="${version}" />`);
+// La versione sta nei primi byte: chi ha una copia vecchia la legge da lì (src/data/app-update.js, HEAD_BYTES).
+if (!html.slice(0, 4096).includes(`<meta name="helios-version" content="${version}"`)) throw new Error("helios-version is missing from the top of the page");
+if (!/<\/html>\s*$/.test(html)) throw new Error("The page does not end with </html>");
 
 mkdirSync(join(root, "standalone"), { recursive: true });
 writeFileSync(join(root, "standalone/Helios.html"), html);

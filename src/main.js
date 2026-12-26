@@ -5,6 +5,8 @@ import "./styles/field-crypt.css";
 import "./styles/field-3d.css";
 import "./styles/draft.css";
 import "./styles/tournaments.css";
+import "./styles/holidays.css";
+import "./styles/whats-new.css";
 import { prizeUnlocked } from "./prize/unlock.js";
 import { h, clear, icon, measureRectScale } from "./ui/dom.js";
 import { loadDatabase, db, getCard } from "./data/db.js";
@@ -27,7 +29,11 @@ import { showComboTrainer } from "./ui/combos.js";
 import { showReplays } from "./ui/replay.js";
 import { showChallenges } from "./ui/challenges.js";
 import { applyLite } from "./ui/lite.js";
+import { holiday } from "./data/holidays.js";
 import { listReplays } from "./data/replays.js";
+import { STANDALONE } from "./data/bundle.js";
+import { maybeWhatsNew, whatsNewSettled } from "./ui/whats-new.js";
+import { startUpdates, updateBar } from "./ui/update-bar.js";
 import { preloadEngine } from "./duel/engine-client.js";
 import { showCardAccess } from "./ui/card-tools/access.js";
 import { showSuperPoly } from "./ui/card-tools/super-poly.js";
@@ -167,6 +173,8 @@ function homeProfile(go) {
   return el;
 }
 
+const atHome = () => !!app.root.querySelector(":scope > .home");
+
 /** Home; section "duel" o "training" = sottomenu (duelli online e Limited; modalità di allenamento). */
 function home(section = null) {
   leaveCurrent();
@@ -214,12 +222,13 @@ function home(section = null) {
         h("button.menu-item", { onclick: () => home("training") }, h("span.menu-title", "Training"), h("span.menu-sub", `Test Duel · Trainer · Vs CPU · HDPC${CARD_TOOLS ? " · Card Tools" : ""}`)),
         item("Settings", "Name, network, graphics", () => showSettings(app))
       );
+  const fest = holiday(); // decorazione del logo nei giorni di festa
   root.append(
     h(
       "div.home",
       h(
         "header.home-head",
-        h("div.logo", h("span.logo-mark", "◆"), h(`span${holidays() ? ".santa" : ""}`, "HELI"), h("b", "OS"), h("small", `v${version.replace(/\.0$/, "")}`), h("span.beta-badge", { title: "Beta: some features may still change or have bugs" }, "BETA")),
+        h("div.logo", h("span.logo-mark", "◆"), h(`span.logo-word${fest ? `.fest-${fest.id}` : ""}`, fest ? { title: fest.title } : {}, h("span", "HELI"), h("b", "OS")), h("small", `v${version.replace(/\.0$/, "")}`), h("span.beta-badge", { title: "Beta: some features may still change or have bugs" }, "BETA")),
         homeProfile(go),
         installButton(),
         fullscreenButton(),
@@ -232,9 +241,11 @@ function home(section = null) {
         "footer.home-foot",
         h("span", `Cards ${db.cards.size.toLocaleString("en-US")} · data ${m.version ?? "—"} · ocgcore WASM engine`),
         h("span", "Unofficial, non-profit client. Yu-Gi-Oh! is a trademark of Konami.")
-      )
+      ),
+      STANDALONE ? updateBar() : null
     )
   );
+  maybeWhatsNew(atHome);
 }
 
 // Riquadro "Mazzo attivo": scelta del mazzo usato di default nei duelli.
@@ -379,11 +390,6 @@ window.addEventListener("resize", fitScreen);
 // Entrando e uscendo dal duello cambia la larghezza di riferimento.
 new MutationObserver(fitScreen).observe(app.root, { childList: true });
 
-/** Feste di Natale (1 dicembre - 6 gennaio): cappello di Babbo Natale sul logo della home. */
-function holidays(d = new Date()) {
-  return d.getMonth() === 11 || (d.getMonth() === 0 && d.getDate() <= 6);
-}
-
 // Un salvataggio non riuscito (spazio del browser pieno): si dice sempre, da qualunque pagina arrivi.
 let lastStoreError = { message: "", at: 0 };
 window.addEventListener("helios-store-error", (e) => {
@@ -470,10 +476,11 @@ async function boot() {
     import("./net/names.js").then(async (n) => {
       if (!n.namesActive()) return;
       const mine = await n.checkMyUsername();
-      (await import("./ui/username.js")).initUsernames({ prompt: !mine && location.hash !== "#deploy-names" });
+      (await import("./ui/username.js")).initUsernames({ prompt: !mine && location.hash !== "#deploy-names", after: atHome() ? whatsNewSettled : null });
     });
     if (location.hash === "#deploy-names") import("./ui/username.js").then((u) => u.showDeployPage(app));
     else if (!openCardLink()) home();
+    if (STANDALONE) startUpdates(atHome); // avviso quando all'indirizzo della pagina c'è una versione nuova
   } catch (e) {
     console.error(e);
     status.classList.add("error");
