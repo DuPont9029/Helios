@@ -163,6 +163,7 @@ Nessuno.
 - [ ] **Trainer 2D: pausa senza ritorno**: chiudendo il pannello durante la pausa non si può più riprendere con mouse o tocco (`src/styles/duel.css:21`).
 
 ### Carte personalizzate
+- [ ] **Font bloccati nello standalone**: nel file singolo il nome delle carte personalizzate usava un font di sistema invece di Sixty e nell'editor degli script mancavano le icone, perché la Content Security Policy non ammetteva i font incorporati.
 - [ ] **Originale sovrascritto da una copia vecchia**: Grave. Dopo un replay o un duello con una propria carta, l'editor apre la copia della sessione e la salva sopra l'originale: note, immagine e script si perdono, anche nel backup (`src/data/custom-cards.js:172`, `src/ui/custom-cards.js:77`).
 - [ ] **Una modifica più recente viene sovrascritta**: aprire una carta mentre arriva la sincronizzazione da un altro dispositivo salva sopra la versione nuova, o ripristina una carta cancellata (`src/ui/custom-cards.js:361`).
 - [ ] **Autosave conferma testo non salvato**: quello che si scrive mentre un salvataggio è in corso risulta salvato, ma non lo è fino alla modifica successiva (`src/ui/custom-cards.js:62`).

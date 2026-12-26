@@ -61,7 +61,7 @@ const CSP = [
   "img-src https: data: blob:",
   "media-src blob:",
   "style-src 'unsafe-inline' https://fonts.googleapis.com",
-  "font-src https://fonts.gstatic.com",
+  "font-src https://fonts.gstatic.com data:", // data: = i font incorporati (nome delle carte personalizzate, icone di Monaco)
   "object-src 'none'",
   "base-uri 'none'",
   "form-action 'none'",

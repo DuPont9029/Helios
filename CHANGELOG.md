@@ -4,6 +4,12 @@ Novità di ogni versione, in inglese come l'interfaccia. La sezione di una versi
 GitHub (`scripts/release-notes.mjs`) e la finestra "What's new" al primo avvio (`src/ui/whats-new.js`): senza la sezione
 della nuova versione la release non parte.
 
+## 1.0.87
+
+### Fixed
+- **Custom cards in the single-file Helios**: card names use their own lettering again, as on the website.
+- **Script editor in the single-file Helios**: its icons are back.
+
 ## 1.0.86
 
 ### New
